@@ -23,6 +23,8 @@ dependencies = [ "numpy>=1.24" ]
 minimum-version = "build-system.requires"
 # Keep the CMake build tree between builds so upstream is compiled once.
 build-dir = "build/{wheel_tag}"
+# nix-ld's older libstdc++ comes first on the library path and lacks the symbols gcc 16 emits
+cmake.define.PYBONSAI_STATIC_LIBSTDCXX = "ON"
 wheel.packages = [ "src/pybonsai" ]
 # Ship only the compiled module and __init__.py; the sdist must never carry upstream sources.
 wheel.exclude = [ "**.pyx", "**.cpp", "**.hpp" ]

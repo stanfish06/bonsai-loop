@@ -4,7 +4,7 @@
 [submodule "packages/pybonsai/third_party/penjing"]
 	path = packages/pybonsai/third_party/penjing
 	url = git@github.com:deGrootGroup/penjing.git
-	branch = gastruloid_distances
+	branch = main
 [submodule "packages/pybonsai/third_party/bonsai_port"]
 	path = packages/pybonsai/third_party/bonsai_port
 	url = git@github.com:deGrootGroup/bonsai_port.git
@@ -15,3 +15,11 @@
 [submodule "third_party/pipeline"]
 	path = third_party/pipeline
 	url = git@github.com:deGrootGroup/pipeline.git
+[submodule "third_party/Bonsai_scout"]
+	path = third_party/Bonsai_scout
+	url = git@github.com:deGrootGroup/Bonsai_scout.git
+	branch = main
+[submodule "third_party/penjing"]
+	path = third_party/penjing
+	url = git@github.com:deGrootGroup/penjing.git
+	branch = main

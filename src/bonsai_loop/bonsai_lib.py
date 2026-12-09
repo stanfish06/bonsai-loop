@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Literal, Union
@@ -49,11 +50,26 @@ from .bonsai_lib.downstream_analyses import (  # type: ignore[import]
 WeightKind = Literal["t", "euclidean"]
 
 
+_QUOTED_LABEL = re.compile(r"'((?:[^']|'')*)'")
+
+
+def read_newick(nwk_file) -> str:
+    """
+    Read a tree.nwk with its quoted labels unquoted.
+
+    bonsai_port writes any label holding ``_``, a space or a Newick delimiter in single
+    quotes (``'internal_node_5'``, a doubled ``''`` for an apostrophe), while
+    ``Layout_Tree.from_newick`` keeps the quotes in the node ids. Ids in the result then
+    match the vertex lists and pybonsai. Unquoted trees pass through unchanged.
+    """
+    with open(nwk_file, "r") as f:
+        nwk_str = f.readline().strip()
+    return _QUOTED_LABEL.sub(lambda m: m.group(1).replace("''", "'"), nwk_str)
+
+
 def _layout_tree_from_nwk(nwk_file) -> Layout_Tree:
     tree = Layout_Tree()
-    with open(nwk_file, "r") as f:
-        nwk_str = f.readline()
-    tree.from_newick(nwk_str=nwk_str)
+    tree.from_newick(nwk_str=read_newick(nwk_file))
     vert_ind_to_node, tree.nNodes = tree.root.renumber_verts(
         vertIndToNode={}, vert_count=0
     )

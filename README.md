@@ -16,6 +16,16 @@ git submodule update --init third_party/Bonsai-data-representation
 
 `packages/pybonsai` (C++ Bonsai bindings, used by `bonsai_lib.get_pdists_posterior`)
 
+The Bonsai-scout tree viewer and the penjing it reads trees through are private submodules,
+installed by `uv sync` as the `scout` dependency group. Without access to them, run
+`uv sync --no-group scout` instead.
+
+```bash
+git submodule update --init third_party/Bonsai_scout third_party/penjing
+nix develop -c make penjing    # once, for leaf clustering in the viewer
+scripts/run_bonsai_web.sh      # http://localhost:1234
+```
+
 ### System requirements
 
 Python 3.12 or 3.13; `uv sync` downloads one if needed.

@@ -44,6 +44,8 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BONSAI_PORT_SOURCE_DIR "${PYBONSAI_BONSAI_PORT_DIR}" CACHE PATH "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(PENJING_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+# penjing's own pybind11 module is for Bonsai-scout; pybonsai does not link it
+set(PENJING_BUILD_PYTHON_BINDINGS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${PYBONSAI_PENJING_DIR}" penjing EXCLUDE_FROM_ALL)
 
 find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)

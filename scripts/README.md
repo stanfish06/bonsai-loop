@@ -16,6 +16,10 @@ The `.py` scripts are current.
   `optimized_clusters.txt`; every cell stays a leaf.
 - `check_posterior_pdists.py`: check `bonsai_lib.get_pdists_posterior` on a Bonsai output folder.
 
-The `.sh` scripts use the Python Bonsai. `run_bonsai_old.sh` builds a tree with it, and the
-others run Bonsai Scout, which reads only trees built by the Python Bonsai. They are old and
-wont work without updating paths and/or installing deps
+`run_bonsai_web.sh` opens a tree from either Bonsai in Bonsai-scout (`third_party/Bonsai_scout`) at
+<http://localhost:1234>. Set `RESULTS_FOLDER`, `ANNOTATIONS`, `CELLSTATE_MAP`, `PORT` or `HOST` in the
+environment to change what it opens. Leaf clustering in the viewer needs `nix develop -c make penjing`
+once.
+
+The other `.sh` scripts use the Python Bonsai. `run_bonsai_old.sh` builds a tree with it. They are
+old and wont work without updating paths and/or installing deps

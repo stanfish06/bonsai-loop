@@ -57,10 +57,41 @@ dev = [
   "types-networkx>=3.4.2.20250509",
   "types-tqdm>=4.67.3.20260205",
 ]
+# Bonsai-scout viewer and the penjing it reads trees through; both are private submodules
+# under third_party/, so drop this group (--no-group scout) without access to them
+scout = [
+  "bonsai-scout[app]",
+  "penjing>=0.2.6",
+]
 
 [tool.uv]
+default-groups = [ "dev", "scout" ]
+sources.bonsai-scout = { path = "third_party/Bonsai_scout", editable = true }
+sources.penjing = { path = "third_party/penjing", editable = true }
 sources.pybonsai = { workspace = true }
 workspace.members = [ "packages/*" ]
+
+# static metadata for the private submodules, so uv resolves without their checkouts;
+# keep in step with third_party/Bonsai_scout and third_party/penjing pyproject.toml
+[[tool.uv.dependency-metadata]]
+name = "bonsai-scout"
+version = "0.1.0"
+requires-dist = [
+  "faicons>=0.2; extra == 'app'",
+  "matplotlib>=3.7",
+  "numpy>=1.24",
+  "pandas>=2",
+  "penjing>=0.2.6",
+  "scipy>=1.10",
+  "shiny>=1; extra == 'app'",
+  "shinyswatch>=0.7; extra == 'app'",
+]
+provides-extras = [ "app" ]
+
+[[tool.uv.dependency-metadata]]
+name = "penjing"
+version = "0.2.7"
+requires-dist = [ "numpy>=1.24", "pandas>=2", "scipy>=1.10" ]
 
 [tool.ruff]
 line-length = 88

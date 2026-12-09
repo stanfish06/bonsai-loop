@@ -12,6 +12,7 @@ from bonsai_loop.bonsai_lib import (
     Layout_Tree,
     get_pdists_on_tree_euclidean,
     get_pdists_posterior,
+    read_newick,
 )
 from bonsai_loop.convergence import (
     accumulate_delta_deviation_scores_along_lineage,
@@ -92,7 +93,7 @@ def rerooted_tree_and_lookup():
     node_index = {node_id: i for i, node_id in enumerate(output.node_ids)}
     tree = Layout_Tree()
     tree.from_newick(
-        (PENJING_TREE / "tree.nwk").read_text().strip(), node_id_to_vert_ind=node_index
+        read_newick(PENJING_TREE / "tree.nwk"), node_id_to_vert_ind=node_index
     )
     tree.root.storeParent()
     first_leaf = output.node_ids[int(np.flatnonzero(output.is_sample)[0])]

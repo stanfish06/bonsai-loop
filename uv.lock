@@ -14,6 +14,17 @@ members = [
     "pybonsai",
 ]
 
+[[manifest.dependency-metadata]]
+name = "bonsai-scout"
+version = "0.1.0"
+requires-dist = ["faicons>=0.2 ; extra == 'app'", "matplotlib>=3.7", "numpy>=1.24", "pandas>=2", "penjing>=0.2.6", "scipy>=1.10", "shiny>=1 ; extra == 'app'", "shinyswatch>=0.7 ; extra == 'app'"]
+provides-extras = ["app"]
+
+[[manifest.dependency-metadata]]
+name = "penjing"
+version = "0.2.7"
+requires-dist = ["numpy>=1.24", "pandas>=2", "scipy>=1.10"]
+
 [[package]]
 name = "anndata"
 version = "0.13.0"
@@ -224,6 +235,7 @@ wheels = [
 name = "bonsai-loop"
 version = "0.1.1"
 source = { editable = "." }
+default-groups = ["dev", "scout"]
 dependencies = [
     { name = "anndata" },
     { name = "dtne" },
@@ -258,6 +270,10 @@ dev = [
     { name = "ruff" },
     { name = "types-networkx" },
     { name = "types-tqdm" },
+]
+scout = [
+    { name = "bonsai-scout", extra = ["app"] },
+    { name = "penjing" },
 ]
 
 [package.metadata]
@@ -295,6 +311,43 @@ dev = [
     { name = "types-networkx", specifier = ">=3.4.2.20250509" },
     { name = "types-tqdm", specifier = ">=4.67.3.20260205" },
 ]
+scout = [
+    { name = "bonsai-scout", extras = ["app"], editable = "third_party/Bonsai_scout" },
+    { name = "penjing", editable = "third_party/penjing" },
+]
+
+[[package]]
+name = "bonsai-scout"
+version = "0.1.0"
+source = { editable = "third_party/Bonsai_scout" }
+dependencies = [
+    { name = "matplotlib" },
+    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'" },
+    { name = "pandas" },
+    { name = "penjing" },
+    { name = "scipy" },
+]
+
+[package.optional-dependencies]
+app = [
+    { name = "faicons" },
+    { name = "shiny" },
+    { name = "shinyswatch" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "faicons", marker = "extra == 'app'", specifier = ">=0.2" },
+    { name = "matplotlib", specifier = ">=3.7" },
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "pandas", specifier = ">=2" },
+    { name = "penjing", specifier = ">=0.2.6" },
+    { name = "scipy", specifier = ">=1.10" },
+    { name = "shiny", marker = "extra == 'app'", specifier = ">=1" },
+    { name = "shinyswatch", marker = "extra == 'app'", specifier = ">=0.7" },
+]
+provides-extras = ["app"]
 
 [[package]]
 name = "certifi"
@@ -1775,6 +1828,24 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/be/44/ed13eccdd0519eff265f44b670d46fbb0ec813e2274932dc1c0e48520f7d/patsy-1.0.2.tar.gz", hash = "sha256:cdc995455f6233e90e22de72c37fcadb344e7586fb83f06696f54d92f8ce74c0", size = 399942, upload-time = "2025-10-20T16:17:37.535Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f1/70/ba4b949bdc0490ab78d545459acd7702b211dfccf7eb89bbc1060f52818d/patsy-1.0.2-py2.py3-none-any.whl", hash = "sha256:37bfddbc58fcf0362febb5f54f10743f8b21dd2aa73dec7e7ef59d1b02ae668a", size = 233301, upload-time = "2025-10-20T16:17:36.563Z" },
+]
+
+[[package]]
+name = "penjing"
+version = "0.2.7"
+source = { editable = "third_party/penjing" }
+dependencies = [
+    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'" },
+    { name = "pandas" },
+    { name = "scipy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "pandas", specifier = ">=2" },
+    { name = "scipy", specifier = ">=1.10" },
 ]
 
 [[package]]

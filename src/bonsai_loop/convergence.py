@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -1728,3 +1729,41 @@ def find_converging_subtree(
         average_score=subtree_sum[root_id] / subtree_size[root_id] + threshold,
         n_candidates=len(candidates),
     )
+
+
+def write_scout_annotation(
+    columns: Mapping[str, Mapping[str, Any]], path: str | Path
+) -> pd.DataFrame:
+    """
+    Write per-node values as a Bonsai-scout annotation table.
+
+    Bonsai-scout (``scripts/run_bonsai_web.sh``, ``--annotations``) matches the first
+    column against every node id of the tree, so internal nodes take values as well as
+    leaves. Every entry of ``columns`` becomes one colouring: numbers get a continuous
+    colour map, strings (e.g. ``"cluster 3"``) a categorical one. A node a column does
+    not cover is left blank, which the viewer reads as missing.
+
+    Parameters
+    ----------
+    columns : Mapping[str, Mapping[str, Any]]
+        Column name to {node id: value}.
+    path : str | Path
+        Output file; ``.tsv`` is tab separated, anything else comma separated.
+
+    Returns
+    -------
+    pd.DataFrame
+        The written table, indexed by node id.
+    """
+    frame = pd.DataFrame(
+        {name: pd.Series(dict(values)) for name, values in columns.items()}
+    )
+    # the viewer drops a column without values, so fail here instead
+    empty = [name for name in frame.columns if frame[name].isna().all()]
+    if empty:
+        raise ValueError(f"columns without values: {empty}")
+    frame.index.name = "node_id"
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(path, sep="\t" if path.suffix == ".tsv" else ",")
+    return frame
