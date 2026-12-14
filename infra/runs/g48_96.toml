@@ -1,0 +1,16 @@
+# Gastruloid 48h, 72h, 96h (two samples each), scVI transfer to the mean of 72h-1 and 72h-2
+name = "g48_96"
+description = "Gastruloid 48h, 72h, 96h (two samples each), scVI transfer to the mean of 72h-1 and 72h-2"
+n_top_genes = 1000
+instance_type = "r7i.4xlarge"
+volume_gb = 100
+
+[scvi]
+target_batches = ["72h-1", "72h-2"]
+
+[[sources]]
+name = "gastruloid"
+local = "data/inputs/gastruloid_48_96h_counts.h5ad"
+batch_key = "sample_labels"
+obs_csv = "/home/stan/Git/micropattern_mesoderm_migration/notebooks/heemskerk_data/MP_old_48-96h_new_D6-10_meta.csv"
+labels = { cell_type = "leiden_sub" }

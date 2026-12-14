@@ -1,0 +1,35 @@
+# Gastruloid (six samples) + mouse E6.5-E8.25 (nine samples) + cynomolgus monkey CS9/CS11 (GSE193007, the 19,245 cells of data/monkey/adata_monkey_hvg_raw.h5ad) on one-to-one orthologs of human genes; every sample is a batch; scVI transfer to the mean of all mouse samples
+name = "gastruloid_mouse_monkey"
+description = "Gastruloid (six samples) + mouse E6.5-E8.25 (nine samples) + cynomolgus monkey CS9/CS11 on one-to-one orthologs of human genes; every sample is a batch; scVI transfer to the mean of all mouse samples"
+# HVGs within each species (own genes and samples) before the ortholog overlap, then
+# n_top_genes of the merged overlap
+source_hvgs = 10000
+n_top_genes = 1000
+instance_type = "r7i.8xlarge"
+volume_gb = 200
+
+[scvi]
+target_batches = ["mouse:*"]
+
+[[sources]]
+name = "gastruloid"
+local = "data/inputs/gastruloid_48_96h_counts.h5ad"
+batch_key = "sample_labels"
+obs_csv = "/home/stan/Git/micropattern_mesoderm_migration/notebooks/heemskerk_data/MP_old_48-96h_new_D6-10_meta.csv"
+labels = { cell_type = "leiden_sub" }
+gene_id_pattern = '\((ENSG\d+)\)'
+
+[[sources]]
+name = "mouse"
+local = "data/inputs/mouse_e65_e825_counts.h5ad"
+batch_key = "sample_labels"
+labels = { cell_type = "celltype" }
+gene_id_pattern = '\((ENSMUSG\d+)\)'
+gene_map = "data/inputs/mouse_to_human_one2one.tsv"
+
+[[sources]]
+name = "monkey"
+local = "data/inputs/monkey_cs9_cs11_counts.h5ad"
+batch_key = "sample"
+labels = { cell_type = "cell_type" }
+gene_map = "data/inputs/macaque_to_human_one2one.tsv"

@@ -1,0 +1,20 @@
+# Smoke test: 300 cells each of 48h-1 and 48h-2, 200 genes, 5 scVI epochs
+name = "test_tiny"
+description = "Smoke test: 300 cells each of 48h-1 and 48h-2, 200 genes, 5 scVI epochs"
+n_top_genes = 200
+instance_type = "c7i.2xlarge"
+volume_gb = 80
+
+[scvi]
+target_batches = ["48h-2"]
+max_epochs = 5
+n_samples = 5
+
+[[sources]]
+name = "gastruloid"
+local = "data/inputs/gastruloid_48_96h_counts.h5ad"
+batch_key = "sample_labels"
+batches = ["48h-1","48h-2"]
+obs_csv = "/home/stan/Git/micropattern_mesoderm_migration/notebooks/heemskerk_data/MP_old_48-96h_new_D6-10_meta.csv"
+labels = { cell_type = "leiden_sub" }
+max_cells_per_batch = 300

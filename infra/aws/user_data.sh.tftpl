@@ -1,0 +1,51 @@
+#!/bin/bash
+# EC2 user data for one job, a Terraform template: Terraform fills in the S3 base URL and
+# install_system.sh below; a doubled dollar sign is a literal shell expansion. The instance
+# reads its job from its tags: Job (name), Runs (space-separated run names), PipelineArgs,
+# CodeKey, KeepAlive, MaxHours. It runs the runs in order, uploads jobs/<Job>/STATUS and its
+# log, and powers off; the launch template turns power-off into termination.
+set -uo pipefail
+# cloud-init runs this without HOME; uv and the aws CLI need one
+export HOME=/root
+LOG=/var/log/bonsai-pipeline.log
+exec > >(tee -a "$LOG") 2>&1
+
+S3_BASE="${s3_base}"
+IMDS=http://169.254.169.254/latest
+TOKEN=$(curl -sX PUT "$IMDS/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+tag() { curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/meta-data/tags/instance/$1"; }
+AWS_DEFAULT_REGION=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/meta-data/placement/region")
+export AWS_DEFAULT_REGION
+JOB=$(tag Job)
+export BONSAI_JOB=$JOB  # uploaded logs go to runs/<run>/logs/<job>/
+RUNS=$(tag Runs)  # space-separated, passed unquoted below
+PIPELINE_ARGS=$(tag PipelineArgs || true)
+export PIPELINE_ARGS
+CODE=$(tag CodeKey)
+KEEP=$(tag KeepAlive || echo 0)
+MAX_HOURS=$(tag MaxHours || echo 24)
+
+# hard stop: power off after MaxHours whatever state the run is in
+shutdown -h "+$(( $${MAX_HOURS%.*} * 60 ))"
+
+finish() {
+  echo "== $1 $(date -u +%FT%TZ)"
+  echo "$1 $(date -u +%FT%TZ)" | aws s3 cp - "$S3_BASE/jobs/$JOB/STATUS" --only-show-errors || true
+  aws s3 cp "$LOG" "$S3_BASE/jobs/$JOB/instance.log" --only-show-errors || true
+  if [ "$KEEP" != 1 ]; then shutdown -h now; fi
+}
+
+cat > /root/install_system.sh <<'INSTALL_SYSTEM'
+${install_system}
+INSTALL_SYSTEM
+
+INSTANCE=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/meta-data/instance-id")
+if bash /root/install_system.sh \
+  && echo "RUNNING $(date -u +%FT%TZ) $INSTANCE" | aws s3 cp - "$S3_BASE/jobs/$JOB/STATUS" --only-show-errors \
+  && mkdir -p /opt/bonsai-loop \
+  && aws s3 cp "$S3_BASE/$CODE" - | tar xz -C /opt/bonsai-loop \
+  && bash /opt/bonsai-loop/infra/aws/run_on_host.sh "$S3_BASE" /opt/work $RUNS; then
+  finish DONE
+else
+  finish FAILED
+fi
