@@ -36,6 +36,8 @@ dependencies = [
   "psutil==7.2.2",
   # C++ Bonsai bindings, workspace member in packages/pybonsai
   "pybonsai",
+  # run specs for scripts/run_pipeline.py
+  "pydantic>=2.10",
   "ruamel-yaml==0.19.1",
   # Sanity bindings, used by bonsai_loop.sanity
   "sanity-py>=0.1.4",
@@ -63,16 +65,27 @@ scout = [
   "bonsai-scout[app]",
   "penjing>=0.2.6",
 ]
+# scVI posterior expression as Bonsai input (bonsai_loop.scvi); opt in with --group scvi
+scvi = [
+  "scvi-tools>=1.5.1",
+  # listed so sources.torch (CPU index) applies; uv ignores sources of transitive dependencies
+  "torch",
+]
 
 [tool.uv]
 default-groups = [ "dev", "scout" ]
 sources.bonsai-scout = { path = "third_party/Bonsai_scout", editable = true }
 sources.penjing = { path = "third_party/penjing", editable = true }
 sources.pybonsai = { workspace = true }
+# CPU build of torch; the default PyPI wheel pulls in several GB of CUDA libraries
+sources.torch = [ { index = "pytorch-cpu" } ]
+index = [
+  # static metadata for the private submodules, so uv resolves without their checkouts;
+  # keep in step with third_party/Bonsai_scout and third_party/penjing pyproject.toml
+  { name = "pytorch-cpu", url = "https://download.pytorch.org/whl/cpu", explicit = true },
+]
 workspace.members = [ "packages/*" ]
 
-# static metadata for the private submodules, so uv resolves without their checkouts;
-# keep in step with third_party/Bonsai_scout and third_party/penjing pyproject.toml
 [[tool.uv.dependency-metadata]]
 name = "bonsai-scout"
 version = "0.1.0"
