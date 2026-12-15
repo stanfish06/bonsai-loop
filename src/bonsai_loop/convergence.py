@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from operator import gt, lt
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import networkx as nx
 import numpy as np
@@ -16,6 +17,10 @@ from tqdm import tqdm
 
 from .bonsai_lib import _load_bonsai_output, get_pdists_posterior
 from .bonsai_lib.bonsai.bonsai_treeHelpers import Tree, TreeNode  # type: ignore[import]
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.collections import LineCollection
 
 
 @dataclass
@@ -35,6 +40,12 @@ class TreeNodeExtraData:
         Label composition of annotated descendant leaves.
     n_leaves : int | None
         Number of annotated descendant leaves represented in identity.
+    cell_ids : tuple[str, ...] | None
+        Member cells, including unlabeled cells, for a leaf or a CellState clade.
+    is_cellstate : bool | None
+        True for a CellState leaf, False for a single-cell leaf, None for an internal node.
+    n_labeled_cells : int | None
+        Number of cells contributing to the identity of a CellState or clade.
     dendrogram_coords : tuple[float, float] | None
         2D coordinate in the ladderized dendrogram representation of the tree.
             - (x, y)
@@ -69,6 +80,9 @@ class TreeNodeExtraData:
     delta_deviation_from_parent_smooth: Mapping[str, float] | None = None
     branch_projection: pd.DataFrame | None = None
     other_props: dict[str, Any] | None = None
+    cell_ids: tuple[str, ...] | None = None
+    n_labeled_cells: int | None = None
+    is_cellstate: bool | None = None
 
     def __repr__(self) -> str:
         def _print_identity(identity: dict[str, float] | None, top_n: int = 3) -> str:
@@ -89,6 +103,8 @@ class TreeNodeExtraData:
             "geometric_level": self.geometric_level,
             "identity": _print_identity(self.identity, top_n=3),
             "n_leaves": self.n_leaves,
+            "n_labeled_cells": self.n_labeled_cells,
+            "is_cellstate": self.is_cellstate,
             "ordering_value": self.ordering_value,
             "dendrogram_coords": self.dendrogram_coords,
             "delta_deviation_from_parent": _print_dict_summary(
@@ -149,10 +165,8 @@ class TreeNodeExtraData:
         """
         Helper function to compute node identity from its descendents (leaves).
 
-        For the current node, the function aggregates its children's identity
-        compositions, weighted by the number of annotated leaves associated with each
-        child. This is equivalent to computing the identity composition of all annotated
-        leaves associated with the current node.
+        Weight each child by its annotated cells for CellState trees and by annotated
+        leaves otherwise. Ladderization still uses the leaf count.
         """
         if not node_data_children:
             if not self.tree_node.isLeaf:
@@ -161,8 +175,9 @@ class TreeNodeExtraData:
                 )
             return
 
-        n_leaves: int | None = None
-        identity_count: Counter | None = None
+        n_leaves = 0
+        weight_sum = 0
+        identity_count: Counter = Counter()
         for child_node_data in node_data_children:
             c_n_leaves = child_node_data.n_leaves
             c_identity = child_node_data.identity
@@ -172,21 +187,20 @@ class TreeNodeExtraData:
                 raise ValueError(
                     f"node {child_node_data.tree_node.nodeId} has identity {c_identity}, but it is not associated with any leaves."
                 )
-            n_leaves = c_n_leaves if n_leaves is None else n_leaves + c_n_leaves
-            c_identity_count = Counter(
-                {k: v * c_n_leaves for k, v in c_identity.items()}
-            )
-            identity_count = (
-                c_identity_count
-                if identity_count is None
-                else identity_count + c_identity_count
-            )
-        if identity_count is not None and n_leaves is not None:
-            self.n_leaves = n_leaves
-            self.identity = {k: v / n_leaves for k, v in identity_count.items()}
-        else:
-            self.n_leaves = None
-            self.identity = None
+            n_leaves += c_n_leaves
+            weight = child_node_data.n_labeled_cells
+            if weight is None:
+                weight = c_n_leaves
+            weight_sum += weight
+            identity_count.update({k: v * weight for k, v in c_identity.items()})
+        self.n_leaves = n_leaves or None
+        if self.cell_ids is not None:
+            self.n_labeled_cells = weight_sum
+        self.identity = (
+            {k: v / weight_sum for k, v in identity_count.items()}
+            if weight_sum
+            else None
+        )
 
 
 def compute_bonsai_tree_dendrogram(
@@ -447,6 +461,9 @@ def compute_tree_node_level_and_label(
     tree: Tree,
     node_level_type: Literal["topological", "geometric"],
     label_lookup_leaves: dict[str, str] | None = None,
+    *,
+    cell_to_leaf: Mapping[str, str] | pd.Series | None = None,
+    cell_labels: Mapping[str, str] | pd.Series | None = None,
 ) -> dict[str, TreeNodeExtraData]:
     """
     Compute the tree topology/geometric level and label of each node.
@@ -478,6 +495,15 @@ def compute_tree_node_level_and_label(
     ----------
     tree : bonsai.bonsai_treeHelpers.Tree
         Bonsai tree defined in bonsai.bonsai_treeHelpers (e.g. reconstructed using loadReconstructedTreeAndData)
+    cell_to_leaf : mapping or Series, optional
+        Cell ID to CellState leaf ID, e.g. column 1 of cell_id_to_cs_id.csv
+        indexed by column 0. Each lookup[node_id].cell_ids includes all cells
+        below that node. In a mixed tree, map each single cell to itself or
+        include its leaf ID in cell_labels and omit it from cell_to_leaf.
+        A one-member group with a separate leaf ID is still a CellState.
+    cell_labels : mapping or Series, optional
+        Cell type indexed by cell ID. Use with cell_to_leaf in place of
+        label_lookup_leaves. Missing labels are excluded from proportions.
 
     Returns
     -------
@@ -486,6 +512,22 @@ def compute_tree_node_level_and_label(
     """
     if node_level_type == "geometric":
         raise NotImplementedError(f"no impl for subroutine {node_level_type}")
+    if cell_labels is not None and cell_to_leaf is None:
+        raise ValueError("cell_labels requires cell_to_leaf")
+    members: dict[str, list[str]] = defaultdict(list)
+    membership = pd.Series(dtype=str)
+    if cell_to_leaf is not None:
+        if label_lookup_leaves is not None:
+            raise ValueError(
+                "use cell_labels instead of label_lookup_leaves with cell_to_leaf"
+            )
+        membership = pd.Series(cell_to_leaf)
+        if not membership.index.is_unique or membership.isna().any():
+            raise ValueError("each cell must map to one leaf")
+        if isinstance(cell_labels, pd.Series) and not cell_labels.index.is_unique:
+            raise ValueError("cell_labels must have unique cell IDs")
+        for cell, leaf in membership.items():
+            members[leaf].append(cell)
     node_data_lookup: dict[str, TreeNodeExtraData] = {}
 
     print("compute depth-first ordering of nodes")
@@ -497,7 +539,33 @@ def compute_tree_node_level_and_label(
         node: TreeNode = stack.pop()
         compute_order.append(node)
         node_data: TreeNodeExtraData | None = None
-        if node.isLeaf:
+        if node.isLeaf and cell_to_leaf is not None:
+            if node.nodeId in members:
+                cells = tuple(members[node.nodeId])
+            elif node.nodeId in membership.index:
+                raise ValueError(
+                    f"cell {node.nodeId!r} is also assigned to a CellState"
+                )
+            elif cell_labels is not None and node.nodeId in cell_labels:
+                cells = (node.nodeId,)
+            else:
+                raise ValueError(f"missing member cells for leaf {node.nodeId!r}")
+            counts = Counter(
+                label
+                for cell in cells
+                if cell_labels is not None and pd.notna(label := cell_labels.get(cell))
+            )
+            total = counts.total()
+            node_data = TreeNodeExtraData(
+                tree_node=node,
+                topological_level=0,
+                cell_ids=cells,
+                is_cellstate=cells != (node.nodeId,),
+                n_labeled_cells=total,
+                n_leaves=1 if total else None,
+                identity={k: v / total for k, v in counts.items()} if total else None,
+            )
+        elif node.isLeaf:
             # if is leaf, assign valid label and level
             node_label = (
                 label_lookup_leaves[node.nodeId]
@@ -510,6 +578,8 @@ def compute_tree_node_level_and_label(
                 topological_level=0,
                 geometric_level=0.0 if node_level_type == "geometric" else None,
                 identity={node_label: 1.0} if node_label is not None else None,
+                is_cellstate=False,
+                cell_ids=(node.nodeId,),
                 n_leaves=1,
             )
         else:
@@ -525,7 +595,11 @@ def compute_tree_node_level_and_label(
         node_data_children = [
             node_data_lookup[child_node.nodeId] for child_node in node.childNodes
         ]
-        if label_lookup_leaves is not None:
+        if cell_to_leaf is not None and node_data_children:
+            node_data.cell_ids = tuple(
+                cell for child in node_data_children for cell in child.cell_ids or ()
+            )
+        if label_lookup_leaves is not None or cell_to_leaf is not None:
             node_data.compute_identity(node_data_children=node_data_children)
         if node_level_type == "topological":
             node_data.compute_topological_level(node_data_children=node_data_children)
@@ -1632,7 +1706,7 @@ class ConvergingSubtree:
     average_score : float
         Mean score over node_ids.
     n_candidates : int
-        Number of nodes whose subtree sum is above 0 (in the search region).
+        Number of subtrees meeting the requested threshold in the search region.
     """
 
     root_id: str
@@ -1646,17 +1720,14 @@ def find_converging_subtree(
     scores: Mapping[str, float],
     threshold: float,
     within_node_id: str | None = None,
+    *,
+    direction: Literal["above", "below"] = "above",
 ) -> ConvergingSubtree:
     """
-    Largest subtree (a node with all its descendants) whose mean score is above
-    threshold.
+    Largest complete subtree whose mean score is strictly above or below threshold.
 
-    Subtract threshold from the score of every node, sum the result over each subtree
-    in one post-order pass, and return the subtree with the most nodes among those with a
-    sum above 0. A sum above 0 is the same as a mean score above threshold. Ties in size
-    go to the first node in top-down order, i.e. the one closest to the root.
-
-    Below the mean score over all nodes the whole tree qualifies and its root is returned.
+    Count each node once, including internal nodes. Ties in size go to the first
+    node visited in the top-down traversal. Independent searches may overlap.
 
     Parameters
     ----------
@@ -1667,15 +1738,19 @@ def find_converging_subtree(
         Score of every node, e.g. the deviation score towards a reference. Must cover
         every node of the tree (or of the clade below within_node_id).
     threshold : float
-        Mean score a subtree must exceed.
+        Cutoff for the mean over the subtree.
     within_node_id : str | None
         If given, search only the clade below this node (itself included), e.g. a
         clade found at a lower threshold.
+    direction : {"above", "below"}
+        Use "below" to select a low-scoring subtree in the same clade.
 
     Returns
     -------
     ConvergingSubtree
     """
+    if direction not in ("above", "below"):
+        raise ValueError("direction must be 'above' or 'below'")
     if within_node_id is None:
         start = next(
             nd.tree_node
@@ -1693,26 +1768,27 @@ def find_converging_subtree(
         nodes_top_down.append(node)
         stack.extend(node.childNodes)
 
-    # number of nodes and summed (score - threshold) of the subtree below every node
+    # Compute each mean once so a returned mean used as a cutoff is excluded.
     subtree_size: dict[str, int] = {}
     subtree_sum: dict[str, float] = {}
     for node in reversed(nodes_top_down):
         subtree_size[node.nodeId] = 1 + sum(
             subtree_size[child.nodeId] for child in node.childNodes
         )
-        subtree_sum[node.nodeId] = (
-            float(scores[node.nodeId])
-            - threshold
-            + sum(subtree_sum[child.nodeId] for child in node.childNodes)
+        subtree_sum[node.nodeId] = float(scores[node.nodeId]) + sum(
+            subtree_sum[child.nodeId] for child in node.childNodes
         )
 
-    candidates = [
-        node.nodeId for node in nodes_top_down if subtree_sum[node.nodeId] > 0
-    ]
+    qualifies = gt if direction == "above" else lt
+    candidates = []
+    for node in nodes_top_down:
+        mean = subtree_sum[node.nodeId] / subtree_size[node.nodeId]
+        if qualifies(mean, threshold):
+            candidates.append(node.nodeId)
     if not candidates:
         raise ValueError(
-            f"no subtree has a mean score above {threshold}"
-            + (f" below {within_node_id}" if within_node_id is not None else "")
+            f"no subtree has a mean score {direction} {threshold}"
+            + (f" within {within_node_id}" if within_node_id is not None else "")
         )
     root_id = max(candidates, key=lambda nid: subtree_size[nid])
 
@@ -1726,9 +1802,141 @@ def find_converging_subtree(
     return ConvergingSubtree(
         root_id=root_id,
         node_ids=node_ids,
-        average_score=subtree_sum[root_id] / subtree_size[root_id] + threshold,
+        average_score=subtree_sum[root_id] / subtree_size[root_id],
         n_candidates=len(candidates),
     )
+
+
+def backtrack_lineage(
+    node_data_lookup: Mapping[str, TreeNodeExtraData],
+    node_id: str,
+    *,
+    ancestor_id: str | None = None,
+) -> tuple[list[str], np.ndarray]:
+    """
+    Return ordered node IDs and cumulative Bonsai t from ancestor to endpoint.
+
+    Include both ends. The ancestor defaults to the tree root. Distances start at zero
+    even when the path starts inside a clade.
+    """
+    node = node_data_lookup[node_id].tree_node
+    ids = [node.nodeId]
+    lengths = []
+    while node.nodeId != ancestor_id and node.parentNode is not None:
+        lengths.append(float(node.tParent))
+        node = node.parentNode
+        ids.append(node.nodeId)
+    if ancestor_id is not None and node.nodeId != ancestor_id:
+        raise ValueError(f"{ancestor_id!r} is not an ancestor of {node_id!r}")
+    return ids[::-1], np.cumsum([0.0, *reversed(lengths)], dtype=np.float64)
+
+
+def project_tree_to_embedding(
+    node_data_lookup: Mapping[str, TreeNodeExtraData],
+    embedding: pd.DataFrame,
+    posterior_distance: Callable[[str, str], float],
+    *,
+    node_ids: Iterable[str] | None = None,
+    k: int = 15,
+) -> pd.DataFrame:
+    """
+    Project Bonsai nodes onto two embedding columns indexed by cell ID.
+
+    Pass `out.posterior_distance` from pybonsai. CellState leaves use the centroid of
+    their cell_ids from compute_tree_node_level_and_label. Internal nodes use the k
+    nearest leaves weighted by exp(-d / d_k), as in
+    slides/scripts/diffmap_trajectory_fig.py. Distances are already squared. node_ids
+    limits the output, while all leaves remain available as neighbors.
+    """
+    if k < 1:
+        raise ValueError("k must be positive")
+    if embedding.shape[1] != 2 or not embedding.index.is_unique:
+        raise ValueError("embedding needs two columns and unique cell IDs")
+    leaves = [n for n, nd in node_data_lookup.items() if nd.tree_node.isLeaf]
+    if not leaves:
+        raise ValueError("tree has no leaves")
+    cells = [node_data_lookup[n].cell_ids or (n,) for n in leaves]
+    xy = embedding.loc[[c for group in cells for c in group]].to_numpy(dtype=np.float64)
+    if not np.isfinite(xy).all():
+        raise ValueError("cell coordinates must be finite")
+    sizes = np.array([len(group) for group in cells], dtype=np.int64)
+    starts = sizes.cumsum() - sizes
+    leaf_xy = np.add.reduceat(xy, starts, axis=0) / sizes[:, None]
+    leaf_index = {n: i for i, n in enumerate(leaves)}
+    ids = list(node_data_lookup) if node_ids is None else list(dict.fromkeys(node_ids))
+    coords = np.empty((len(ids), 2), dtype=np.float64)
+    for i, n in enumerate(ids):
+        if n not in node_data_lookup:
+            raise KeyError(n)
+        if n in leaf_index:
+            coords[i] = leaf_xy[leaf_index[n]]
+            continue
+        # Stream one row at a time even for a full tree overlay.
+        d = np.fromiter(
+            (posterior_distance(n, leaf) for leaf in leaves), dtype=np.float64
+        )
+        # Zero-length branches can leave signed roundoff in posterior distances.
+        tol = 16 * np.finfo(np.float64).eps * max(1.0, d.max())
+        if not np.isfinite(d).all() or np.any(d < -tol):
+            raise ValueError(f"invalid posterior distance for {n!r}")
+        d[d <= tol] = 0.0
+        nearest = np.argsort(d)[:k]
+        scale = d[nearest[-1]]
+        if scale == 0:
+            # Include all coincident leaves so tree traversal order cannot break ties.
+            coords[i] = leaf_xy[d == 0].mean(axis=0)
+        else:
+            weights = np.exp(-d[nearest] / scale)
+            coords[i] = np.average(leaf_xy[nearest], axis=0, weights=weights)
+    return pd.DataFrame(coords, index=ids, columns=embedding.columns)
+
+
+def overlay_tree_on_embedding(
+    ax: Axes,
+    node_data_lookup: Mapping[str, TreeNodeExtraData],
+    node_xy: pd.DataFrame,
+    node_ids: Iterable[str] | None = None,
+    *,
+    color: str = "#0072BD",
+    linewidth: float = 1.2,
+    node_size: float = 6.0,
+    alpha: float = 1.0,
+    label: str | None = None,
+    zorder: float = 3,
+) -> LineCollection:
+    """
+    Draw a tree, subtree or lineage on an existing embedding axes.
+
+    By default draw all projected nodes. Pass a subtree's node_ids or the IDs from
+    backtrack_lineage to draw only edges with both ends selected.
+    """
+    from matplotlib.collections import LineCollection
+
+    if node_xy.shape[1] != 2 or not node_xy.index.is_unique:
+        raise ValueError("node_xy needs two columns and unique node IDs")
+    ids = list(node_xy.index) if node_ids is None else list(dict.fromkeys(node_ids))
+    coords = node_xy.loc[ids].to_numpy(dtype=np.float64)
+    index = {n: i for i, n in enumerate(ids)}
+    segments = []
+    for i, n in enumerate(ids):
+        parent = node_data_lookup[n].tree_node.parentNode
+        if parent is not None and parent.nodeId in index:
+            segments.append([coords[index[parent.nodeId]], coords[i]])
+    lines = LineCollection(
+        segments,
+        colors=color,
+        linewidths=linewidth,
+        alpha=alpha,
+        label=label,
+        zorder=zorder,
+        capstyle="round",
+    )
+    ax.add_collection(lines)
+    if node_size:
+        ax.scatter(
+            *coords.T, s=node_size, color=color, alpha=alpha, lw=0, zorder=zorder
+        )
+    return lines
 
 
 def write_scout_annotation(

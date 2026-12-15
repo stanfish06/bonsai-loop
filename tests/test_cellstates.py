@@ -5,6 +5,7 @@ CELLSTATES_BIN environment variable) and are skipped without it.
 """
 
 import os
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -241,3 +242,92 @@ def test_cellstates_n_target(tmp_path):
     # a target above the number found leaves the cellstates as they are
     cellstates(adata, threads=2, n_target=10_000, key_added="unchanged")
     assert list(adata.obs["unchanged"]) == list(adata.obs["fine"])
+
+
+def test_mixed_cell_export(labelled, tmp_path):
+    labelled.obs["batch"] = ["a", "b", "a", "b", "b", "a"]
+    folder = export_cellstates(
+        labelled, tmp_path / "mixed", batch_key="batch", keep_single_cell_ids=True
+    )
+    table = pd.read_csv(folder / "Gene_table.txt", sep="\t", index_col=0)
+    membership = pd.read_csv(folder / "cell_id_to_cs_id.csv", header=None, index_col=0)[
+        1
+    ]
+    batch = pd.read_csv(
+        folder / "batch_annotation.tsv", sep="\t", header=None, index_col=0
+    )[1]
+    assert list(table.columns) == ["cs_0", "cs_1", "cell_3"]
+    assert membership["cell_3"] == "cell_3"
+    assert batch.to_dict() == {"cs_0": "b", "cs_1": "a", "cell_3": "b"}
+    for leaf in table:
+        members = membership[membership == leaf].index
+        np.testing.assert_array_equal(table[leaf], labelled[members].X.sum(axis=0))
+    with pytest.raises(ValueError, match="min_cells"):
+        export_cellstates(labelled, tmp_path, keep_single_cell_ids=True, min_cells=2)
+    labelled.obs_names = ["a", "b", "c", "cs_0", "e", "f"]
+    with pytest.raises(ValueError, match="collides"):
+        export_cellstates(labelled, tmp_path, keep_single_cell_ids=True)
+
+
+@pytest.mark.skipif(
+    "BONSAI_BIN" not in os.environ, reason="set BONSAI_BIN to the Bonsai executable"
+)
+def test_mixed_leaves_through_bonsai(two_populations, tmp_path):
+    from pybonsai import BonsaiOutput
+    from bonsai_loop import bonsai_lib, convergence
+
+    adata = two_populations
+    # Pool the first 20 cells by pairs and keep all others as individuals.
+    groups = np.arange(adata.n_obs, dtype=np.int64)
+    groups[:20] //= 2
+    adata.obs["cellstate"] = groups
+    folder = export_cellstates(adata, tmp_path / "groups", keep_single_cell_ids=True)
+    membership = pd.read_csv(folder / "cell_id_to_cs_id.csv", header=None, index_col=0)[
+        1
+    ]
+    table = pd.read_csv(folder / "Gene_table.txt", sep="\t", index_col=0)
+    result = pysanity.fit(table.to_numpy(), variance_method="MAP", n_threads=2)
+    sanity = export_for_bonsai(
+        result, table.index, table.columns, tmp_path / "sanity", variance_method="MAP"
+    )
+    dest = tmp_path / "bonsai"
+    subprocess.run(
+        [
+            os.environ["BONSAI_BIN"],
+            "--data-dir",
+            str(sanity),
+            "--out-dir",
+            str(dest),
+            "--input-is-sanity-output",
+            "--threads",
+            "2",
+        ],
+        check=True,
+        timeout=60,
+    )
+    final = dest / "final_bonsai_tree"
+    out = BonsaiOutput(final)
+    tree = bonsai_lib.Layout_Tree()
+    tree.from_newick(
+        bonsai_lib.read_newick(final / "tree.nwk"),
+        node_id_to_vert_ind={n: i for i, n in enumerate(out.node_ids)},
+    )
+    tree.root.storeParent()
+    lookup = convergence.compute_tree_node_level_and_label(
+        tree,
+        "topological",
+        cell_to_leaf=membership,
+        cell_labels=adata.obs["population"],
+    )
+    assert sum(nd.is_cellstate is True for nd in lookup.values()) == 10
+    assert sum(nd.is_cellstate is False for nd in lookup.values()) == 40
+    root = lookup[tree.root.nodeId]
+    assert sorted(root.cell_ids) == sorted(adata.obs_names)
+    assert root.identity == pytest.approx({"a": 0.5, "b": 0.5})
+    embedding = pd.DataFrame(adata.X[:, :2].toarray(), index=adata.obs_names)
+    xy = convergence.project_tree_to_embedding(
+        lookup, embedding, out.posterior_distance
+    )
+    assert set(xy.index) == set(out.node_ids)
+    np.testing.assert_allclose(xy.loc["cs_0"], embedding.iloc[:2].mean())
+    np.testing.assert_allclose(xy.loc["cell_21"], embedding.loc["cell_21"])

@@ -257,6 +257,7 @@ def export_cellstates(
     layer: str | None = None,
     batch_key: str | None = None,
     min_cells: int = 1,
+    keep_single_cell_ids: bool = False,
     overwrite: bool = False,
 ) -> Path:
     """
@@ -299,6 +300,9 @@ def export_cellstates(
     min_cells
         Leave cellstates with fewer cells out of ``Gene_table.txt``. The authors'
         default for the C++ Bonsai drops single-cell cellstates (``min_cells=2``).
+    keep_single_cell_ids
+        Keep the original ID for each singleton group in the table, membership
+        and batch files. These cells map to themselves alongside pooled states.
     overwrite
         Replace files already in ``out_dir``.
 
@@ -310,6 +314,10 @@ def export_cellstates(
         raise KeyError(f"adata.obs has no column {key!r}; run cellstates first")
     if min_cells < 1:
         raise ValueError("min_cells must be at least 1")
+    if keep_single_cell_ids and min_cells != 1:
+        raise ValueError("keep_single_cell_ids requires min_cells=1")
+    if not adata.obs_names.is_unique:
+        raise ValueError("cell IDs must be unique")
     counts = _counts(adata, layer)
     grouping = adata.obs[key]
     if grouping.isna().to_numpy().any():
@@ -331,6 +339,11 @@ def export_cellstates(
     column_of_group[kept] = np.arange(kept.size)
     column_of_cell = column_of_group[cell_to_group]
     cs_ids = [f"cs_{column}" for column in range(kept.size)]
+    if keep_single_cell_ids:
+        for i in np.flatnonzero(sizes[cell_to_group] == 1):
+            cs_ids[column_of_cell[i]] = str(adata.obs_names[i])
+        if len(set(cs_ids)) != len(cs_ids):
+            raise ValueError("single-cell ID collides with a pooled CellState ID")
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

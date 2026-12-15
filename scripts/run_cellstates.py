@@ -76,6 +76,11 @@ parser.add_argument(
     "drops single cells (the Bonsai authors' default for the C++ Bonsai)",
 )
 parser.add_argument(
+    "--keep-single-cell-ids",
+    action="store_true",
+    help="use original cell IDs for singletons alongside pooled CellStates",
+)
+parser.add_argument(
     "--extra-args",
     nargs=argparse.REMAINDER,
     default=[],
@@ -85,6 +90,8 @@ parser.add_argument(
     "--overwrite", action="store_true", help="replace an earlier export in --out"
 )
 args = parser.parse_args()
+if args.keep_single_cell_ids and args.min_cells != 1:
+    parser.error("--keep-single-cell-ids requires --min-cells 1")
 # --------------------------------------------------------------------------
 
 is_h5ad = args.input.suffix == ".h5ad"
@@ -151,6 +158,7 @@ export_cellstates(
     key=args.obs_key,
     batch_key=args.batch_key,
     min_cells=args.min_cells,
+    keep_single_cell_ids=args.keep_single_cell_ids,
     overwrite=args.overwrite,
 )
 if is_h5ad:

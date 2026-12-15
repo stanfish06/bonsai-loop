@@ -16,6 +16,9 @@ from bonsai_loop.bonsai_lib import (
 )
 from bonsai_loop.convergence import (
     accumulate_delta_deviation_scores_along_lineage,
+    backtrack_lineage,
+    overlay_tree_on_embedding,
+    project_tree_to_embedding,
     compute_delta_deviation_from_parent,
     compute_tree_node_level_and_label,
     find_converging_subtree,
@@ -235,3 +238,138 @@ def test_find_converging_subtree_on_a_toy_tree():
     )
     with pytest.raises(ValueError):
         find_converging_subtree(lookup, scores, threshold=5.0)
+
+    high = find_converging_subtree(lookup, scores, 1.7, within_node_id="C")
+    low = find_converging_subtree(
+        lookup, scores, 1.7, within_node_id="C", direction="below"
+    )
+    assert low.root_id == "C" and high.node_ids < low.node_ids
+    assert low.average_score == 1.6 and low.n_candidates == 2
+    assert (
+        find_converging_subtree(
+            lookup, scores, low.average_score, "C", direction="below"
+        ).root_id
+        == "c1"
+    )
+    with pytest.raises(ValueError, match="below"):
+        find_converging_subtree(lookup, scores, 1, "C", direction="below")
+    with pytest.raises(ValueError, match="direction"):
+        find_converging_subtree(lookup, scores, 1, direction="other")
+
+
+@pytest.fixture
+def mixed_tree():
+    def node(name, length, *children):
+        parent = SimpleNamespace(
+            nodeId=name,
+            tParent=length,
+            childNodes=children,
+            parentNode=None,
+            isLeaf=not children,
+        )
+        for child in children:
+            child.parentNode = parent
+        return parent
+
+    return SimpleNamespace(
+        root=node(
+            "root",
+            None,
+            node("clade", 2, node("group", 0.5), node("single", 1)),
+            node("state", 3),
+        )
+    )
+
+
+@pytest.mark.parametrize("self_map", [False, True])
+def test_mixed_membership_and_paths(mixed_tree, self_map):
+    mapping = {"a": "group", "b": "group", "c": "group", "d": "state", "e": "group"}
+    if self_map:
+        mapping["single"] = "single"
+    labels = pd.Series(
+        {"a": "PGC", "b": "PGC", "c": "DE", "d": "PGC", "single": "DE", "e": pd.NA}
+    )
+    lookup = compute_tree_node_level_and_label(
+        mixed_tree, "topological", cell_to_leaf=pd.Series(mapping), cell_labels=labels
+    )
+    assert lookup["single"].is_cellstate is False
+    assert lookup["state"].is_cellstate is True
+    assert lookup["group"].is_cellstate is True
+    assert lookup["clade"].is_cellstate is None
+    assert lookup["group"].identity == pytest.approx({"PGC": 2 / 3, "DE": 1 / 3})
+    assert lookup["clade"].identity == pytest.approx({"PGC": 0.5, "DE": 0.5})
+    assert lookup["root"].identity == pytest.approx({"PGC": 0.6, "DE": 0.4})
+    assert set(lookup["root"].cell_ids) == set(labels.index)
+    assert lookup["root"].n_leaves == 3 and lookup["root"].n_labeled_cells == 5
+    ids, t = backtrack_lineage(lookup, "group")
+    assert ids == ["root", "clade", "group"]
+    np.testing.assert_allclose(t, [0, 2, 2.5])
+    ids, t = backtrack_lineage(lookup, "single", ancestor_id="clade")
+    assert ids == ["clade", "single"]
+    np.testing.assert_allclose(t, [0, 1])
+    assert backtrack_lineage(lookup, "root")[0] == ["root"]
+    with pytest.raises(ValueError, match="ancestor"):
+        backtrack_lineage(lookup, "group", ancestor_id="single")
+
+
+def test_membership_errors_and_single_cells(mixed_tree):
+    lookup = compute_tree_node_level_and_label(
+        mixed_tree, "topological", {"group": "A", "single": "B", "state": "A"}
+    )
+    assert lookup["group"].is_cellstate is False
+    assert lookup["root"].identity == pytest.approx({"A": 2 / 3, "B": 1 / 3})
+    with pytest.raises(ValueError, match="also assigned"):
+        compute_tree_node_level_and_label(
+            mixed_tree, "topological", cell_to_leaf={"single": "group", "d": "state"}
+        )
+    with pytest.raises(ValueError, match="one leaf"):
+        compute_tree_node_level_and_label(
+            mixed_tree,
+            "topological",
+            cell_to_leaf=pd.Series(["group", "state"], index=["x", "x"]),
+        )
+    with pytest.raises(ValueError, match="missing member"):
+        compute_tree_node_level_and_label(mixed_tree, "topological", cell_to_leaf={})
+
+
+def test_projection_and_overlay(mixed_tree):
+    from matplotlib.figure import Figure
+
+    lookup = compute_tree_node_level_and_label(
+        mixed_tree,
+        "topological",
+        cell_to_leaf={"a": "group", "b": "group", "single": "single", "c": "state"},
+    )
+    embedding = pd.DataFrame(
+        [[4, 0], [2, 2], [0, 0], [9, 9]], index=["single", "a", "b", "c"]
+    )
+    d = {"group": 1.0, "single": 2.0, "state": 3.0}
+    xy = project_tree_to_embedding(
+        lookup, embedding, lambda n, leaf: d[leaf] if n == "root" else 0.0, k=2
+    )
+    np.testing.assert_allclose(xy.loc["group"], [1, 1])
+    np.testing.assert_allclose(xy.loc["single"], [4, 0])
+    np.testing.assert_allclose(xy.loc["clade"], [14 / 3, 10 / 3])
+    with pytest.raises(ValueError, match="invalid posterior distance"):
+        project_tree_to_embedding(lookup, embedding, lambda n, leaf: -0.1)
+    np.testing.assert_allclose(
+        xy.loc["root"],
+        np.average([[1, 1], [4, 0]], axis=0, weights=np.exp([-0.5, -1.0])),
+    )
+    assert np.isfinite(xy.to_numpy()).all()
+    ax = Figure().subplots()
+    assert len(overlay_tree_on_embedding(ax, lookup, xy).get_segments()) == 4
+    assert (
+        len(
+            overlay_tree_on_embedding(
+                ax, lookup, xy, {"group", "single", "clade"}
+            ).get_segments()
+        )
+        == 2
+    )
+    path, _ = backtrack_lineage(lookup, "single")
+    partial = project_tree_to_embedding(
+        lookup, embedding, lambda n, leaf: d[leaf], node_ids=path
+    )
+    edges = overlay_tree_on_embedding(ax, lookup, partial).get_segments()
+    np.testing.assert_allclose(edges, [partial.loc[path[:2]], partial.loc[path[1:]]])

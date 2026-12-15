@@ -1,0 +1,14 @@
+# uv run --no-sync python scripts/plot_lineages.py infra/runs/48h-lineages.yaml
+tree: data/48h-1/adata_48h_hvg_raw_cellstates_sanity_bonsai/final_bonsai_tree
+membership: data/48h-1/adata_48h_hvg_raw_cellstates/cell_id_to_cs_id.csv
+# Cell IDs, leiden_sub labels and X_diffmap from slides/scripts/diffmap_trajectory_fig.py
+embedding: slides/cache/diffmap_48h.npz
+components: [3, 4]  # one-based diffusion components
+k: 15
+output: data/48h-1/lineages
+root_leaf: cs_987  # reroot at its parent, as in the slides
+reference: cs_811  # single DE reference for both searches
+within_node_id: internal_node_1294  # 354 PGC-LC cells among 426 members
+above: 1.3  # slide threshold
+below: 0.3  # exploratory low-score cutoff
+genes: [SOX17, PRDM1, TFAP2C, NANOS3, FOXA2, CXCR4]
