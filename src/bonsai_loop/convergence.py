@@ -1620,6 +1620,65 @@ def sample_reference_nodes(
     return [candidates[i] for i in sorted(picked)]
 
 
+def normalize_convergence(
+    tree_distance: np.ndarray,
+    direct_distance: np.ndarray,
+    denominator: Literal["raw", "d", "T", "median_d", "T_plus_d", "median_T_plus_d"],
+) -> np.ndarray:
+    """
+    Scale D = T - d for the same pairs in two posterior distance arrays.
+
+    T sums posterior distances along the tree path. d is the direct posterior
+    squared distance. Pass aligned scipy condensed vectors or symmetric square
+    matrices with zero diagonal. Medians use all distinct unordered pairs in
+    the input, so normalize before subsetting a heatmap. median_T_plus_d takes
+    the median of pairwise sums. Self-pairs and zero divisors return NaN.
+    """
+    tree = np.asarray(tree_distance, dtype=np.float64)
+    direct = np.asarray(direct_distance, dtype=np.float64)
+    if tree.shape != direct.shape or tree.ndim not in (1, 2) or not tree.size:
+        raise ValueError("expected matching nonempty pair vectors or distance matrices")
+    if tree.ndim == 2:
+        values = normalize_convergence(
+            squareform(tree), squareform(direct), denominator
+        )
+        matrix = squareform(values)
+        np.fill_diagonal(matrix, np.nan)
+        return matrix
+
+    for distance in (tree, direct):
+        if not np.isfinite(distance).all():
+            raise ValueError("distances must be finite")
+        if distance.min() < -16 * np.finfo(np.float64).eps * max(1.0, distance.max()):
+            raise ValueError("distances must be nonnegative")
+    # Exact zero-length paths can yield small signed errors in the covariance term.
+    if tree.min() < 0:
+        tree = tree.clip(min=0)
+    if direct.min() < 0:
+        direct = direct.clip(min=0)
+    score = tree - direct
+    if denominator == "raw":
+        return score
+    if denominator == "T":
+        scale = tree
+    elif denominator in ("d", "median_d"):
+        scale = direct
+    elif denominator in ("T_plus_d", "median_T_plus_d"):
+        scale = tree + direct
+    else:
+        raise ValueError(f"unknown convergence denominator {denominator!r}")
+    if denominator in ("median_d", "median_T_plus_d"):
+        median = np.median(scale)
+        if median == 0:
+            return np.full_like(score, np.nan)
+        score /= median
+    else:
+        valid = scale > 0
+        np.divide(score, scale, out=score, where=valid)
+        score[~valid] = np.nan
+    return score
+
+
 def compute_mean_deviation_to_references(
     node_data_lookup: dict[str, TreeNodeExtraData],
     reference_node_ids: list[str],

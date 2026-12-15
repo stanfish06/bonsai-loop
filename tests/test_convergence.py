@@ -24,6 +24,7 @@ from bonsai_loop.convergence import (
     find_converging_subtree,
     get_pdists_embedding_by_level,
     get_pdists_on_tree_by_level,
+    normalize_convergence,
 )
 
 PENJING_TREE = (
@@ -373,3 +374,54 @@ def test_projection_and_overlay(mixed_tree):
     )
     edges = overlay_tree_on_embedding(ax, lookup, partial).get_segments()
     np.testing.assert_allclose(edges, [partial.loc[path[:2]], partial.loc[path[1:]]])
+
+
+@pytest.mark.parametrize(
+    ("denominator", "scale"),
+    [
+        ("raw", 1),
+        ("d", [5, 8, 2]),
+        ("T", [10, 4, 9]),
+        ("median_d", 5),
+        ("T_plus_d", [15, 12, 11]),
+        ("median_T_plus_d", 12),
+    ],
+)
+def test_convergence_normalizations(denominator, scale):
+    from scipy.spatial.distance import squareform
+
+    tree = np.array([10, 4, 9], dtype=np.float64)
+    direct = np.array([5, 8, 2], dtype=np.float64)
+    expected = np.array([5, -4, 7], dtype=np.float64) / scale
+    np.testing.assert_allclose(
+        normalize_convergence(tree, direct, denominator), expected
+    )
+    matrix = normalize_convergence(squareform(tree), squareform(direct), denominator)
+    assert np.isnan(matrix.diagonal()).all()
+    np.testing.assert_allclose(matrix, matrix.T)
+    np.testing.assert_allclose(squareform(matrix, checks=False), expected)
+    scaled = normalize_convergence(tree * 7, direct * 7, denominator)
+    np.testing.assert_allclose(
+        scaled, expected * 7 if denominator == "raw" else expected
+    )
+
+
+def test_convergence_zero_distances():
+    tree = np.array([0, 0, 2], dtype=np.float64)
+    direct = np.array([0, 1, 0], dtype=np.float64)
+    np.testing.assert_allclose(
+        normalize_convergence(tree, direct, "T"), [np.nan, np.nan, 1]
+    )
+    np.testing.assert_allclose(
+        normalize_convergence(tree, direct, "d"), [np.nan, -1, np.nan]
+    )
+    np.testing.assert_allclose(
+        normalize_convergence(tree, direct, "T_plus_d"), [np.nan, -1, 1]
+    )
+    assert np.isnan(normalize_convergence(tree, direct, "median_d")).all()
+    with pytest.raises(ValueError, match="matching"):
+        normalize_convergence(tree[:2], direct, "d")
+    with pytest.raises(ValueError, match="nonnegative"):
+        normalize_convergence(tree, -direct, "T")
+    with pytest.raises(ValueError, match="unknown"):
+        normalize_convergence(tree, direct, "not_a_scale")
