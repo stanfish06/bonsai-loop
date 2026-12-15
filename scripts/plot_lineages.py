@@ -10,7 +10,7 @@ from matplotlib.figure import Figure
 from pybonsai import BonsaiOutput
 from ruamel.yaml import YAML
 
-from bonsai_loop import bonsai_lib as bl, convergence as cv
+from bonsai_loop import bonsai_lib as bl, convergence as cv, gene_trend
 
 COLORS = {"above": "#0072BD", "below": "#D95319", "DE": "#77AC30", "shared": "#41464B"}
 LABELS = {
@@ -19,6 +19,44 @@ LABELS = {
     "DE": "DE reference",
     "shared": "Shared path",
 }
+
+
+def plot_window_means(raw, windows, genes, settings):
+    names = raw.lineage.unique()
+    fig = Figure(figsize=(10, 1.65 * len(genes) + 1), layout="constrained")
+    axes = fig.subplots(
+        len(genes), len(names), sharex=True, sharey="row", squeeze=False
+    )
+    for col, name in enumerate(names):
+        path = raw[raw.lineage == name]
+        smooth = windows[windows.lineage == name]
+        axes[0, col].set_title(LABELS[name], color=COLORS[name])
+        for row, gene in enumerate(genes):
+            ax = axes[row, col]
+            if col == 0:
+                ax.set_ylabel(gene)
+            ax.axhline(0, lw=0.6, color="0.82", zorder=0)
+            ax.plot(path.t, path[gene], ".-", color="0.55", ms=4, lw=0.7)
+            curve = smooth[smooth.gene == gene]
+            # A missing window breaks the curve at sparsely sampled branches.
+            breaks = curve.t.diff() > 1.5 * settings["step_size"]
+            for _, segment in curve.groupby(breaks.cumsum()):
+                ax.plot(
+                    segment.t,
+                    segment["mean"],
+                    color=COLORS[name],
+                    lw=1.8,
+                    marker="." if len(segment) == 1 else None,
+                )
+            ax.spines[["top", "right"]].set_visible(False)
+    fig.suptitle(
+        f"Posterior log expression change from root\n"
+        f"Gray points show nodes. Colored lines show means over {settings['window_size']:g} "
+        f"units of t (at least {settings.get('min_n', 1)} nodes).",
+        fontsize=12,
+    )
+    fig.supxlabel("Cumulative Bonsai t from root")
+    return fig
 
 
 def main(config):
@@ -60,21 +98,18 @@ def main(config):
     paths = {}
     stats = []
     trends = []
-    symbols = [f.split(" ")[0] for f in out.feature_ids]
+    windows = []
     genes = cfg["genes"]
-    if not genes or any(symbols.count(g) != 1 for g in genes):
-        raise ValueError("each requested gene must match exactly one Bonsai feature")
-    features = [symbols.index(g) for g in genes]
     for name, endpoint in endpoints.items():
-        ids, t = cv.backtrack_lineage(lookup, endpoint)
+        path = gene_trend.lineage_expression(lookup, out, endpoint, genes)
+        ids = path.index.get_level_values("node_id").tolist()
         paths[name] = ids
-        # Use the notebook's expression units. posterior_belief is in the diffusion basis.
-        ltqs, _ = bl.get_bonsai_posteriors(folder, ids)
-        x = ltqs[features].T
-        frame = pd.DataFrame(x - x[0], columns=genes)
         trends.append(
-            frame.assign(lineage=name, node_id=ids, t=t, D=[scores[n] for n in ids])
+            path.reset_index().assign(lineage=name, D=[scores[n] for n in ids])
         )
+        if "window_mean" in cfg:
+            smooth = gene_trend.window_mean(path, **cfg["window_mean"])
+            windows.append(smooth.assign(lineage=name))
         cells = lookup[endpoint].cell_ids
         subtree = subtrees.get(name)
         stats.append(
@@ -82,7 +117,7 @@ def main(config):
                 lineage=name,
                 endpoint=endpoint,
                 path_nodes=len(ids),
-                t=t[-1],
+                t=path.index.get_level_values("t")[-1],
                 subtree_nodes=len(subtree.node_ids) if subtree else 1,
                 mean_D=subtree.average_score if subtree else scores[endpoint],
                 cells=len(cells),
@@ -213,6 +248,14 @@ def main(config):
         )
         pdf.savefig(fig)
         fig.savefig(dest / "trends.png", dpi=150)
+        if windows:
+            smoothed = pd.concat(windows, ignore_index=True)
+            smoothed[["lineage", "t", "n", "gene", "mean", "sd"]].to_csv(
+                dest / "window_means.csv", index=False
+            )
+            fig = plot_window_means(trends, smoothed, genes, cfg["window_mean"])
+            pdf.savefig(fig)
+            fig.savefig(dest / "window_means.png", dpi=150)
     print(dest / "lineages.pdf")
 
 

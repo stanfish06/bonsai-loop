@@ -71,3 +71,49 @@ to membership but are excluded from the denominator for identity.
 ```sh
 BONSAI_BIN=build/bonsai-48h/bonsai uv run --no-sync python -m pytest -q tests/test_cellstates.py tests/test_convergence.py tests/test_bonsai_lib.py --tb=short
 ```
+
+## Window means along a lineage
+
+Page 3 of `lineages.pdf` overlays centered window means on raw node values.
+`window_means.png` contains the same panels. In `window_means.csv`, each
+row gives one lineage, center t, node count, gene, mean and population SD.
+The SD measures variation among node estimates within the window.
+
+```python
+from bonsai_loop import gene_trend
+
+path = gene_trend.lineage_expression(lookup, out, low.root_id, ["SOX17", "TFAP2C"])
+settings = dict(window_size=0.15, step_size=0.01, min_n=2)
+curves = gene_trend.window_mean(path, **settings)
+# For one side of a module, average its genes at each node first.
+module = path.mean(axis=1).to_frame("panel mean")
+module_curve = gene_trend.window_mean(module, **settings)
+```
+
+Pass `ancestor_id` to start the path and its baseline inside a clade.
+Use `relative_to_start=False` for absolute posterior log expression.
+Omit the gene list for all fitted features with full IDs. For selections,
+use full IDs or unique symbols. The YAML controls the run's window settings.
+
+[The reference window rule](https://github.com/stanfish06/bioinfoLib/blob/58e14a3e9bd2803e25002d39d7a9db81fa0d81a4/src/bioinfoLib/scRNAseq/gene_trend.py#L7)
+counts each node once in `[t - width/2, t + width/2)`. The grid can extend
+less than one step past the last node. No percentile clipping is applied.
+A centered window near a split can include downstream nodes specific to
+each path. Read the actual split from the raw paths on page 2.
+
+### 48h checks, 2026-12-15
+
+- Raw trends, endpoint summary and projection CSVs matched the previous
+  run byte for byte. All 860 genes at every path node matched the manual
+  traversal and root subtraction from `notebooks/pgc-deviation.ipynb`.
+- Width 0.15, step 0.01 and minimum 2 gave 145 high-D, 121 low-D and 163
+  DE windows with 2–9 nodes each. All 2,574 six-gene rows matched the
+  pinned `rolling_mean` exactly for center, mean and SD.
+- For all 40 rows of `convergence_modules_cellstates_log1p_top15.csv`,
+  all 15 genes per row were present. Averaging per-gene curves and
+  smoothing the notebook's per-node module means agreed within 1.4e-15
+  across 17,160 values.
+
+```sh
+OMP_NUM_THREADS=4 uv run --no-sync python -m pytest -q tests/test_gene_trend.py tests/test_convergence.py --tb=short
+```

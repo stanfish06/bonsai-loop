@@ -1,3 +1,3 @@
-from . import bonsai_lib, cellstates, convergence, sanity
+from . import bonsai_lib, cellstates, convergence, gene_trend, sanity
 
-__all__ = ["bonsai_lib", "cellstates", "convergence", "sanity", "shared"]
+__all__ = ["bonsai_lib", "cellstates", "convergence", "gene_trend", "sanity", "shared"]
