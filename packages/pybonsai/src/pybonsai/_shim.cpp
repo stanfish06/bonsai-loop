@@ -24,6 +24,8 @@ struct Output::Impl {
     // Built on first use: it needs both beliefs, which a topology-only load does not have.
     mutable std::mutex covariance_mutex;
     mutable std::optional<penjing::PosteriorCovariance> covariance_cache;
+    mutable std::once_flag paths_ready;
+    mutable std::vector<double> root_paths;
 
     const bonsai::TreeNode& node(int index) const {
         const auto& nodes = loaded.dataset.tree.nodes;
@@ -63,6 +65,32 @@ Output::Output(const std::string& folder, bool topology_only) : impl_(std::make_
     options.topology_only = topology_only;
     impl_->loaded = penjing::load_bonsai_output(folder, options);
     impl_->topology_only = topology_only;
+}
+
+Output::Output(const Output& source, const std::vector<int>& features) : impl_(std::make_unique<Impl>()) {
+    if (source.impl_->topology_only) {
+        throw std::runtime_error("posterior quantities need coordinates; reload without topology_only");
+    }
+    if (features.empty()) throw std::invalid_argument("select at least one feature");
+    const auto& src = source.impl_->loaded.dataset;
+    auto& dst = impl_->loaded.dataset;
+    dst.tree = src.tree;
+    dst.metadata.n_features = features.size();
+    // Copy only the requested columns before constructing penjing's covariance
+    // and root-path caches. The fitted topology and diffusion scale stay fixed.
+    const auto select = [&](const bonsai::Matrix& matrix) {
+        bonsai::Matrix selected(matrix.rows, features.size());
+        for (std::size_t j = 0; j < features.size(); ++j) {
+            const auto col = static_cast<std::size_t>(features[j]);
+            if (col >= matrix.columns) throw std::out_of_range("invalid feature index");
+            for (std::size_t i = 0; i < matrix.rows; ++i) selected(i, j) = matrix(i, col);
+        }
+        return selected;
+    };
+    dst.tree_data.node_subtree_coords = select(src.tree_data.node_subtree_coords);
+    dst.tree_data.node_subtree_coords_variances = select(src.tree_data.node_subtree_coords_variances);
+    dst.tree_data.marginalised_coords = select(src.tree_data.marginalised_coords);
+    dst.tree_data.marginalised_coords_variances = select(src.tree_data.marginalised_coords_variances);
 }
 
 Output::~Output() = default;
@@ -148,6 +176,51 @@ double Output::posterior_distance(int first_node, int second_node, double* out_s
         *out_sd = estimate.standard_deviation;
     }
     return estimate.distance;
+}
+
+void Output::posterior_distance_by_feature(int first_node, int second_node, double* out) const {
+    impl_->node(first_node);
+    impl_->node(second_node);
+    const auto& covariance = impl_->covariance();
+    const auto a = covariance.posterior_mean(first_node);
+    const auto b = covariance.posterior_mean(second_node);
+    // Start with Var(a-b), including the covariance between the two nodes.
+    covariance.difference_variance_into(first_node, second_node, std::span<double>(out, a.size()));
+    for (std::size_t g = 0; g < a.size(); ++g) {
+        const double gap = a[g] - b[g];
+        out[g] += gap * gap;
+    }
+}
+
+void Output::convergence_by_feature(int first_node, int second_node, double* out) const {
+    // Match posterior_distances' canonical order even when stored variances are rounded.
+    if (first_node > second_node) std::swap(first_node, second_node);
+    posterior_distance_by_feature(first_node, second_node, out);
+    const auto& covariance = impl_->covariance();
+    const auto width = covariance.n_features();
+    const auto offset = [width](int node) { return static_cast<std::size_t>(node) * width; };
+    // The fitted tree is immutable. Sum each edge once, independent of query order or root.
+    std::call_once(impl_->paths_ready, [&] {
+        const auto& tree = impl_->loaded.dataset.tree;
+        auto& paths = impl_->root_paths;
+        paths.assign(tree.nodes.size() * width, 0.0);
+        for (const int node : tree.live_nodes_preorder()) {
+            const int parent = parent_index(node);
+            if (parent < 0) continue;
+            double* row = paths.data() + offset(node);
+            posterior_distance_by_feature(parent, node, row);
+            for (std::size_t g = 0; g < width; ++g) {
+                row[g] += paths[offset(parent) + g];
+            }
+        }
+    });
+    const auto ancestor = offset(covariance.lowest_common_ancestor(first_node, second_node));
+    const auto& paths = impl_->root_paths;
+    for (std::size_t g = 0; g < width; ++g) {
+        const double first = paths[offset(first_node) + g] - paths[ancestor + g];
+        const double second = paths[offset(second_node) + g] - paths[ancestor + g];
+        out[g] = first + second - out[g];
+    }
 }
 
 void Output::posterior_belief(int node, double* out_mean, double* out_variance) const {

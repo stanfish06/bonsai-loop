@@ -185,3 +185,60 @@ def test_errors(output, tmp_path):
         output.tree_distances(nodes=output.node_ids[:3], leaves_only=True)
     with pytest.raises(RuntimeError):
         output.detect_convergence(max_pairs=10)  # refuses more pairs than max_pairs
+
+
+def test_posterior_distance_by_feature(output):
+    distance = output.posterior_distance_by_feature
+    first, second = output.node_ids[0], output.node_ids[-1]
+    terms = distance(first, second)
+    assert terms.shape == (output.n_features,)
+    assert terms.dtype == np.float64
+    np.testing.assert_allclose(
+        terms.mean(), output.posterior_distance(first, second), atol=1e-12
+    )
+    np.testing.assert_allclose(terms, distance(second, first), atol=1e-12)
+    np.testing.assert_allclose(distance(first, first), 0.0, atol=1e-12)
+    # Marginal beliefs bound the joint variance separately for every feature.
+    a, va = output.posterior_belief(first)
+    b, vb = output.posterior_belief(second)
+    variance = terms - (a - b) ** 2
+    assert np.all(variance >= (np.sqrt(va) - np.sqrt(vb)) ** 2 - 1e-10)
+    assert np.all(variance <= (np.sqrt(va) + np.sqrt(vb)) ** 2 + 1e-10)
+    with pytest.raises(KeyError):
+        distance(first, "no_such_node")
+    with pytest.raises(RuntimeError, match="topology_only"):
+        BonsaiOutput(output.folder, topology_only=True).posterior_distance_by_feature(
+            first, second
+        )
+
+
+def test_convergence_by_feature_matches_explicit_path(output):
+    """Compare each feature with an independent edge sum on both tree formats."""
+    by_index = dict(zip(output.node_index, output.node_ids))
+    parent = {
+        node: by_index.get(p) for node, p in zip(output.node_ids, output.parent_index)
+    }
+
+    def chain(node):
+        while node is not None:
+            yield node
+            node = parent[node]
+
+    distance = output.posterior_distance_by_feature
+    for a, b in [(0, 1), (1, 17), (5, output.n_nodes - 1), (3, 3)]:
+        left, right = output.node_ids[a], output.node_ids[b]
+        first = list(chain(left))
+        second = list(chain(right))
+        lca = next(n for n in first if n in second)
+        path = (
+            first[: first.index(lca)]
+            + [lca]
+            + list(reversed(second[: second.index(lca)]))
+        )
+        expected = -distance(left, right)
+        for x, y in zip(path, path[1:]):
+            expected += distance(x, y) if parent[y] == x else distance(y, x)
+        for x, y in [(left, right), (right, left)]:
+            np.testing.assert_allclose(
+                output.convergence_by_feature(x, y), expected, atol=1e-11
+            )

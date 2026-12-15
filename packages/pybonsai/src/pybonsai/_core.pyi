@@ -1,6 +1,6 @@
 """Type stub for the compiled _core module; keep in step with _core.pyx."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from os import PathLike
 from typing import Any, NamedTuple
 
@@ -55,6 +55,17 @@ class BonsaiOutput:
         second_node_id: str,
         with_uncertainty: bool = False,
     ) -> float | tuple[float, float]: ...
+    def posterior_distance_by_feature(
+        self, first_node_id: str, second_node_id: str
+    ) -> npt.NDArray[np.float64]: ...
+    def convergence_by_feature(
+        self, first_node_id: str, second_node_id: str
+    ) -> npt.NDArray[np.float64]: ...
+    def _gene_pair_blocks(
+        self,
+        blocks: Iterable[tuple[tuple[str, str], ...]],
+        feature_indices: list[int] | None,
+    ) -> Iterator[tuple[tuple[tuple[str, str], ...], npt.NDArray[np.float64]]]: ...
     def posterior_belief(
         self, node_id: str
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...

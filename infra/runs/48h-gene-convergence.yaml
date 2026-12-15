@@ -1,0 +1,10 @@
+# uv run --no-sync python scripts/check_gene_convergence.py infra/runs/48h-gene-convergence.yaml
+lineages: infra/runs/48h-lineages.yaml  # tree, root, DE reference, thresholds and six-gene panel
+output: data/48h-1/gene_convergence
+normalize_by_branch_length: false
+mask_irrelevant_reference_nodes: true
+all_leaf_pairs:
+  batch_size: 1024
+  threads: 4
+# Unequal weights for numerical checks only. No fitted gene modules.
+test_weight_range: [0.1, 0.9]

@@ -35,6 +35,8 @@ class Output {
 public:
     /// `topology_only` skips the coordinate arrays: tree distances still work, posterior ones throw.
     Output(const std::string& folder, bool topology_only);
+    /// Private to the binding's feature queries. Reuse the fitted topology and selected beliefs.
+    Output(const Output& source, const std::vector<int>& features);
     ~Output();
     Output(const Output&) = delete;
     Output& operator=(const Output&) = delete;
@@ -59,6 +61,12 @@ public:
     /// The same estimate for one pair of nodes, given in either order.
     /// `out_sd` may be null; otherwise it receives the estimate's standard deviation.
     double posterior_distance(int first_node, int second_node, double* out_sd) const;
+
+    /// Individual terms whose mean gives posterior_distance. out holds n_features doubles.
+    void posterior_distance_by_feature(int first_node, int second_node, double* out) const;
+
+    /// Symmetric posterior path minus direct distance for each feature.
+    void convergence_by_feature(int first_node, int second_node, double* out) const;
 
     /// Posterior mean and variance per feature for one node, in the diffusion basis.
     /// Each buffer holds n_features doubles.

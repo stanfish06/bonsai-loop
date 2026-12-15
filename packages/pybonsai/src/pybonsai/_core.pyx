@@ -30,6 +30,7 @@ cdef extern from "_shim.hpp" namespace "pybonsai" nogil:
 
     cdef cppclass Output:
         Output(const string& folder, cbool topology_only) except +
+        Output(const Output& source, const vector[int]& features) except +
         string dialect() except +
         size_t n_features() except +
         vector[string] feature_ids() except +
@@ -41,6 +42,8 @@ cdef extern from "_shim.hpp" namespace "pybonsai" nogil:
         void tree_distances(const vector[int]& nodes, int threads, double* out) except +
         void posterior_distances(const vector[int]& nodes, int threads, double* out, double* out_sd) except +
         double posterior_distance(int first_node, int second_node, double* out_sd) except +
+        void posterior_distance_by_feature(int first_node, int second_node, double* out) except +
+        void convergence_by_feature(int first_node, int second_node, double* out) except +
         void posterior_belief(int node, double* out_mean, double* out_variance) except +
         Candidates detect_convergence(const vector[int]& nodes, size_t top_k, size_t max_pairs,
                                       cbool allow_huge, int threads) except +
@@ -205,6 +208,48 @@ cdef class BonsaiOutput:
         if with_uncertainty:
             return distance, standard_deviation
         return distance
+
+    def posterior_distance_by_feature(self, first_node_id, second_node_id):
+        """Squared posterior distances in feature_ids order, in the diffusion basis.
+
+        Includes the variance of the difference. The mean equals posterior_distance.
+        """
+        cdef int first_node = self.node_index[self._row_of_id[first_node_id]]
+        cdef int second_node = self.node_index[self._row_of_id[second_node_id]]
+        cdef double[::1] terms = np.empty(self.n_features, dtype=np.float64)
+        self._out.posterior_distance_by_feature(first_node, second_node, &terms[0])
+        return np.asarray(terms)
+
+    def convergence_by_feature(self, first_node_id, second_node_id):
+        """Return T_g - d_g in feature_ids order. Cache root paths on first use."""
+        cdef int first = self.node_index[self._row_of_id[first_node_id]]
+        cdef int second = self.node_index[self._row_of_id[second_node_id]]
+        cdef double[::1] terms = np.empty(self.n_features, dtype=np.float64)
+        self._out.convergence_by_feature(first, second, &terms[0])
+        return np.asarray(terms)
+
+    def _gene_pair_blocks(self, blocks, feature_indices):
+        """Evaluate bounded batches of node pairs on a fixed feature selection."""
+        cdef Output* query = self._out
+        cdef vector[int] columns
+        cdef Py_ssize_t i, width = self.n_features
+        cdef int first, second
+        cdef double[:, ::1] values
+        if feature_indices is not None:
+            columns = feature_indices
+            width = columns.size()
+            query = new Output(self._out[0], columns)
+        try:
+            for pairs in blocks:
+                values = np.empty((len(pairs), width), dtype=np.float64)
+                for i, (a, b) in enumerate(pairs):
+                    first = self.node_index[self._row_of_id[a]]
+                    second = self.node_index[self._row_of_id[b]]
+                    query.convergence_by_feature(first, second, &values[i, 0])
+                yield pairs, np.asarray(values)
+        finally:
+            if query != self._out:
+                del query
 
     def posterior_belief(self, node_id):
         """Posterior mean and variance per feature of one node, in the diffusion basis.

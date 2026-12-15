@@ -16,6 +16,12 @@ from bonsai_loop.bonsai_lib import (
 )
 from bonsai_loop.convergence import (
     accumulate_delta_deviation_scores_along_lineage,
+    aggregate_gene_scores,
+    compute_gene_convergence,
+    compute_gene_delta_convergence,
+    compute_pairwise_gene_convergence,
+    iter_gene_convergence_pairs,
+    compute_mean_deviation_to_references,
     backtrack_lineage,
     overlay_tree_on_embedding,
     project_tree_to_embedding,
@@ -425,3 +431,195 @@ def test_convergence_zero_distances():
         normalize_convergence(tree, -direct, "T")
     with pytest.raises(ValueError, match="unknown"):
         normalize_convergence(tree, direct, "not_a_scale")
+
+
+@pytest.mark.parametrize(
+    "normalize,mask", [(False, True), (True, True), (False, False)]
+)
+def test_gene_convergence_recovers_node_and_branch_scores(
+    rerooted_tree_and_lookup, normalize, mask
+):
+    tree, lookup = rerooted_tree_and_lookup
+    out = BonsaiOutput(PENJING_TREE)
+    ref = out.node_ids[3]
+    dg = compute_gene_convergence(out, ref, node_ids=lookup)
+    delta = compute_gene_delta_convergence(
+        lookup,
+        out,
+        ref,
+        normalize_by_branch_length=normalize,
+        mask_irrelevant_reference_nodes=mask,
+    )
+    assert dg.columns.tolist() == out.feature_ids
+    assert dg.index.tolist() == list(lookup)
+    assert delta.loc[tree.root.nodeId].isna().all()
+    np.testing.assert_allclose(dg.loc[ref], 0, atol=1e-12)
+    d = compute_mean_deviation_to_references(lookup, [ref], PENJING_TREE)
+    np.testing.assert_allclose(
+        aggregate_gene_scores(dg), [d[n] for n in dg.index], atol=1e-10
+    )
+    compute_delta_deviation_from_parent(lookup, [ref], normalize, PENJING_TREE, mask)
+    expected = [
+        np.nan
+        if nd.delta_deviation_from_parent is None
+        else nd.delta_deviation_from_parent[ref]
+        for nd in lookup.values()
+    ]
+    np.testing.assert_allclose(aggregate_gene_scores(delta), expected, atol=1e-9)
+    if mask:
+        assert delta.loc[ref].isna().all()
+        valid = delta.dropna()
+        assert len(valid) > 0
+        for node_id, change in valid.iterrows():
+            child = lookup[node_id].tree_node
+            scale = child.tParent if normalize else 1.0
+            np.testing.assert_allclose(
+                change * scale,
+                dg.loc[node_id] - dg.loc[child.parentNode.nodeId],
+                atol=1e-10,
+            )
+    for table in [dg, delta]:
+        left = aggregate_gene_scores(table, table.columns[::2], mode="contribution")
+        right = aggregate_gene_scores(table, table.columns[1::2], mode="contribution")
+        np.testing.assert_allclose(
+            left + right, aggregate_gene_scores(table), atol=1e-10
+        )
+
+
+def test_hard_and_soft_gene_aggregation():
+    scores = pd.DataFrame(
+        [[2.0, -4.0, 8.0], [1.0, 3.0, -1.0], [np.nan] * 3],
+        columns=["a", "b", "c"],
+        index=["n", "m", "masked"],
+    )
+    # Soft uses all features. Hard uses the selected subset.
+    np.testing.assert_allclose(aggregate_gene_scores(scores), [2, 1, np.nan])
+    w = pd.Series({"c": 3.0, "b": 2.0, "a": 1.0})
+    np.testing.assert_allclose(
+        aggregate_gene_scores(scores, weights=w), [3, 4 / 6, np.nan]
+    )
+    np.testing.assert_allclose(
+        aggregate_gene_scores(scores, ["c", "a"]), [5, 0, np.nan]
+    )
+    for weights in [w, [3.0, 1.0], {"a": 1.0, "c": 3.0}]:
+        np.testing.assert_allclose(
+            aggregate_gene_scores(scores, ["c", "a"], weights), [6.5, -0.5, np.nan]
+        )
+    left = aggregate_gene_scores(scores, weights=[1, 0.25, 0.5], mode="contribution")
+    right = aggregate_gene_scores(
+        scores, ["b", "c"], weights=[0.75, 0.5], mode="contribution"
+    )
+    np.testing.assert_allclose(left, [5 / 3, 1.25 / 3, np.nan])
+    np.testing.assert_allclose(left + right, aggregate_gene_scores(scores))
+    assert left.index.equals(scores.index)
+
+
+def test_gene_aggregation_rejects_ambiguous_input():
+    scores = pd.DataFrame([[2.0, -4.0]], columns=["a", "b"])
+    for weights in [[1.0], [-1.0, 1.0], [np.nan, 1.0], [0.0, 0.0], {"a": 1.0}]:
+        with pytest.raises(ValueError):
+            aggregate_gene_scores(scores, weights=weights)
+    with pytest.raises(KeyError):
+        aggregate_gene_scores(scores, ["unknown"])
+    with pytest.raises(ValueError, match="named weights"):
+        aggregate_gene_scores(scores, {"a", "b"}, [1, 2])
+    with pytest.raises(KeyError):
+        aggregate_gene_scores(scores, weights={"a": 1.0, "b": 1.0, "z": 1.0})
+    for genes in [[], ["a", "a"]]:
+        with pytest.raises(ValueError):
+            aggregate_gene_scores(scores, genes)
+
+
+def test_gene_pair_batches_and_single_reference(rerooted_tree_and_lookup):
+    from itertools import combinations
+
+    _, lookup = rerooted_tree_and_lookup
+    out = BonsaiOutput(PENJING_TREE)
+    nodes = list(lookup)[12:2:-2]
+    batches = list(iter_gene_convergence_pairs(out, nodes, batch_size=4))
+    assert [len(batch) for batch in batches] == [4, 4, 2]
+    pairs = pd.concat(batches)
+    assert pairs.index.tolist() == list(combinations(nodes, 2))
+    dg = compute_gene_convergence(out, nodes[0], node_ids=nodes[1:])
+    np.testing.assert_allclose(pairs.loc[nodes[0]], dg, atol=1e-12)
+    np.testing.assert_allclose(
+        aggregate_gene_scores(pairs),
+        [deviation(a, b) for a, b in pairs.index],
+        atol=1e-10,
+    )
+    with pytest.raises(ValueError, match="unique"):
+        next(iter_gene_convergence_pairs(out, [nodes[0]] * 2))
+
+
+def test_delta_only_uses_local_distances(rerooted_tree_and_lookup):
+    _, lookup = rerooted_tree_and_lookup
+    out = BonsaiOutput(PENJING_TREE)
+    leaves = [n for n, nd in lookup.items() if nd.tree_node.isLeaf]
+    x, z = leaves[:2]
+    y = lookup[z].tree_node.parentNode.nodeId
+    calls = []
+
+    def distance(a, b):
+        calls.append((a, b))
+        return out.posterior_distance_by_feature(a, b)
+
+    local = SimpleNamespace(
+        feature_ids=out.feature_ids,
+        n_features=out.n_features,
+        posterior_distance_by_feature=distance,
+    )
+    delta = compute_gene_delta_convergence(lookup, local, x, branch_ids=[z])
+    assert set(calls) == {(x, y), (x, z), (y, z)}
+    np.testing.assert_allclose(
+        delta.loc[z],
+        out.convergence_by_feature(x, z) - out.convergence_by_feature(x, y),
+        atol=1e-11,
+    )
+
+
+def test_selected_gene_and_module_pair_scores(rerooted_tree_and_lookup):
+    _, lookup = rerooted_tree_and_lookup
+    out = BonsaiOutput(PENJING_TREE)
+    nodes = list(lookup)[7:1:-1]
+    genes = out.feature_ids[3:10:2][::-1]
+    pairs = compute_pairwise_gene_convergence
+    full = pairs(out, nodes, batch_size=4)
+    assert full.node_ids == nodes
+    assert full.values.shape == (15, out.n_features)
+    selected = pairs(out, nodes, genes=genes, batch_size=3)
+    assert selected.columns == genes
+    table = pd.DataFrame(full.values, columns=full.columns)
+    np.testing.assert_allclose(selected.values, table[genes], atol=1e-12)
+    mean = pairs(out, nodes, genes=genes, aggregate="mean")
+    assert mean.values.shape == (15, 1)
+    np.testing.assert_allclose(mean.values[:, 0], table[genes].mean(axis=1), atol=1e-12)
+
+    weights = dict(zip(genes, [1, 2, 3, 4]))
+    modules = {"hard": genes[1:], "weighted": weights}
+    for mode in ["mean", "contribution"]:
+        result = pairs(out, nodes, gene_sets=modules, aggregate=mode, batch_size=4)
+        assert result.columns == ["hard", "weighted"]
+        expected = np.column_stack(
+            [
+                aggregate_gene_scores(table, genes[1:], mode=mode),
+                aggregate_gene_scores(table, genes, weights, mode=mode),
+            ]
+        )
+        np.testing.assert_allclose(result.values, expected, atol=1e-12)
+        batches = iter_gene_convergence_pairs(
+            out, nodes, gene_sets=modules, aggregate=mode, batch_size=2
+        )
+        np.testing.assert_allclose(pd.concat(batches).values, expected, atol=1e-12)
+        ref = compute_gene_convergence(
+            out, nodes[0], node_ids=nodes[1:], gene_sets=modules, aggregate=mode
+        )
+        np.testing.assert_allclose(ref.values, expected[: len(nodes) - 1], atol=1e-12)
+    w = np.linspace(0.1, 0.9, out.n_features)
+    soft = pairs(out, nodes, weights=w)
+    np.testing.assert_allclose(
+        soft.values[:, 0], np.average(full.values, axis=1, weights=w), atol=1e-12
+    )
+    with pytest.raises(KeyError):
+        pairs(out, nodes, genes=["absent"])
+    with pytest.raises(ValueError):
+        pairs(out, nodes, genes=genes, gene_sets=modules)

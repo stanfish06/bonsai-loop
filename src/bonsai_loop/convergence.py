@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from itertools import batched, combinations
 from operator import gt, lt
 from pathlib import Path
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from .bonsai_lib.bonsai.bonsai_treeHelpers import Tree, TreeNode  # type: ignore
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.collections import LineCollection
+    from pybonsai import BonsaiOutput
 
 
 @dataclass
@@ -1749,6 +1751,301 @@ def compute_mean_deviation_to_references(
 
     n_references = len(reference_node_ids)
     return {nid: total / n_references for nid, total in deviation_sum.items()}
+
+
+def _gene_columns(output: BonsaiOutput) -> pd.Index:
+    genes = pd.Index(output.feature_ids, name="gene")
+    if not genes.is_unique or len(genes) != output.n_features:
+        raise ValueError("expected a unique feature ID for every Bonsai feature")
+    return genes
+
+
+GeneWeights = Mapping[str, float] | pd.Series | Iterable[float]
+GeneSets = Mapping[str, Iterable[str] | Mapping[str, float] | pd.Series]
+
+
+def compute_gene_convergence(
+    output: BonsaiOutput,
+    reference_node_id: str,
+    *,
+    node_ids: Iterable[str] | None = None,
+    genes: Iterable[str] | None = None,
+    weights: GeneWeights | None = None,
+    gene_sets: GeneSets | None = None,
+    aggregate: Literal["mean", "contribution"] | None = None,
+    batch_size: int = 1024,
+) -> pd.DataFrame:
+    """
+    Dg against one reference for selected nodes, defaulting to every node.
+
+    The selection and weighting options match compute_pairwise_gene_convergence. For a
+    single pair, output.convergence_by_feature(a, b) returns one vector.
+    """
+    ids = pd.Index(
+        output.node_ids if node_ids is None else list(node_ids), name="node_id"
+    )
+    columns, indices, coeff = _gene_selection(
+        output, genes, weights, gene_sets, aggregate
+    )
+    pairs = ((reference_node_id, n) for n in ids)
+    values = _collect_gene_pairs(
+        output, pairs, indices, coeff, batch_size, len(ids), len(columns)
+    )
+    return pd.DataFrame(values, index=ids, columns=columns)
+
+
+@dataclass
+class GenePairScores:
+    """Strict upper triangle in scipy condensed order, one column per gene or set."""
+
+    values: np.ndarray
+    node_ids: list[str]
+    columns: list[str]
+
+
+def _pair_nodes(output, node_ids):
+    ids = (
+        [n for n, leaf in zip(output.node_ids, output.is_sample) if leaf]
+        if node_ids is None
+        else list(node_ids)
+    )
+    if len(ids) < 2 or len(set(ids)) != len(ids):
+        raise ValueError("select at least two unique node IDs")
+    missing = set(ids).difference(output.node_ids)
+    if missing:
+        raise KeyError(f"unknown node ID {next(iter(missing))!r}")
+    return ids
+
+
+def _gene_selection(output, genes, weights, gene_sets, aggregate):
+    """Resolve IDs and weights once, before building the selected posterior cache."""
+    features = _gene_columns(output)
+    if gene_sets is not None:
+        if genes is not None or weights is not None or not gene_sets:
+            raise ValueError(
+                "supply either named gene_sets or a single genes/weights selection"
+            )
+        columns = {}
+        for name, members in gene_sets.items():
+            if isinstance(members, (Mapping, pd.Series)):
+                ids = members.keys()
+                w = members
+            else:
+                ids, w = members, None
+            columns[name] = _gene_coefficients(features, ids, w, aggregate or "mean")
+        coefficients = pd.DataFrame(columns).fillna(0.0)
+    elif aggregate is not None or weights is not None:
+        mode = aggregate or "mean"
+        coefficients = _gene_coefficients(features, genes, weights, mode).to_frame(mode)
+    else:
+        selected = _gene_coefficients(features, genes, None, "mean").index
+        indices = (
+            None
+            if selected.equals(features)
+            else features.get_indexer(selected).tolist()
+        )
+        return selected, indices, None
+    selected = coefficients.index
+    indices = (
+        None if selected.equals(features) else features.get_indexer(selected).tolist()
+    )
+    return coefficients.columns, indices, coefficients.to_numpy(dtype=np.float64)
+
+
+def iter_gene_convergence_pairs(
+    output: BonsaiOutput,
+    node_ids: Iterable[str] | None = None,
+    *,
+    genes: Iterable[str] | None = None,
+    weights: GeneWeights | None = None,
+    gene_sets: GeneSets | None = None,
+    aggregate: Literal["mean", "contribution"] | None = None,
+    batch_size: int = 1024,
+) -> Iterator[pd.DataFrame]:
+    """
+    Stream the strict upper triangle in scipy condensed pair order.
+
+    Rows are (first, second) pairs. Columns are the requested genes or aggregated sets.
+    Default to all leaves. Pass output.node_ids to include internal nodes. See
+    compute_pairwise_gene_convergence for the selection and weighting options.
+    """
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    ids = _pair_nodes(output, node_ids)
+    columns, indices, coeff = _gene_selection(
+        output, genes, weights, gene_sets, aggregate
+    )
+    blocks = batched(combinations(ids, 2), batch_size)
+    for pairs, values in output._gene_pair_blocks(blocks, indices):
+        index = pd.MultiIndex.from_tuples(pairs, names=["first", "second"])
+        if coeff is not None:
+            values = values @ coeff
+        yield pd.DataFrame(values, index=index, columns=columns)
+
+
+def compute_pairwise_gene_convergence(
+    output: BonsaiOutput,
+    node_ids: Iterable[str] | None = None,
+    *,
+    genes: Iterable[str] | None = None,
+    weights: GeneWeights | None = None,
+    gene_sets: GeneSets | None = None,
+    aggregate: Literal["mean", "contribution"] | None = None,
+    batch_size: int = 1024,
+) -> GenePairScores:
+    """
+    Return condensed Dg for selected genes or aggregate each batch before storing it.
+
+    Without aggregation, return one column per gene in request order. Omit genes for all
+    features. Pass aggregate="mean" or "contribution" to reduce to one column. Weights
+    alone imply a weighted mean. For several modules supply gene_sets={name:
+    gene_ids_or_gene_to_weight_mapping}, defaulting to means. Contributions divide by
+    the full fitted feature count. See aggregate_gene_scores.
+
+    Result values have shape (n*(n-1)//2, n_columns) in node_ids order. Use
+    squareform(result.values[:, j]) to expand only column j for display. Use
+    iter_gene_convergence_pairs instead if the final result won't fit in RAM.
+    """
+    ids = _pair_nodes(output, node_ids)
+    columns, indices, coeff = _gene_selection(
+        output, genes, weights, gene_sets, aggregate
+    )
+    count = len(ids) * (len(ids) - 1) // 2
+    values = _collect_gene_pairs(
+        output, combinations(ids, 2), indices, coeff, batch_size, count, len(columns)
+    )
+    return GenePairScores(values, ids, columns.tolist())
+
+
+def _collect_gene_pairs(output, pairs, indices, coeff, batch_size, count, width):
+    blocks = batched(pairs, batch_size)
+    result = np.empty((count, width), dtype=np.float64)
+    offset = 0
+    for _, values in output._gene_pair_blocks(blocks, indices):
+        end = offset + len(values)
+        if coeff is None:
+            result[offset:end] = values
+        else:
+            np.matmul(values, coeff, out=result[offset:end])
+        offset = end
+    return result
+
+
+def compute_gene_delta_convergence(
+    node_data_lookup: Mapping[str, TreeNodeExtraData],
+    output: BonsaiOutput,
+    reference_node_id: str,
+    *,
+    branch_ids: Iterable[str] | None = None,
+    normalize_by_branch_length: bool = False,
+    mask_irrelevant_reference_nodes: bool = True,
+) -> pd.DataFrame:
+    """
+    ΔDg towards x for directed branches y → z, indexed by child ID z.
+
+    Evaluate d_g(y,z) + d_g(x,y) - d_g(x,z) directly, without computing Dg.
+    The root has no incoming branch. By default mask branches on the path to
+    x and below x, as in compute_delta_deviation_from_parent with masking
+    enabled. On the path to x the unmasked formula differs from Dg(z) - Dg(y).
+    """
+    genes = _gene_columns(output)
+    ids = list(node_data_lookup) if branch_ids is None else list(branch_ids)
+    if not pd.Index(ids).is_unique:
+        raise ValueError("branch IDs must be unique")
+    mask = (
+        _irrelevant_reference_mask(node_data_lookup, ids, [reference_node_id])[:, 0]
+        if mask_irrelevant_reference_nodes
+        else np.zeros(len(ids), dtype=bool)
+    )
+    delta = np.full((len(ids), len(genes)), np.nan, dtype=np.float64)
+    distance = output.posterior_distance_by_feature
+    direct = {}
+    for i, z in enumerate(ids):
+        child = node_data_lookup[z].tree_node
+        if child.parentNode is None or mask[i]:
+            continue
+        y = child.parentNode.nodeId
+        for n in (y, z):
+            if n not in direct:
+                direct[n] = distance(reference_node_id, n)
+        delta[i] = distance(y, z) + direct[y] - direct[z]
+        if normalize_by_branch_length:
+            length = float(child.tParent)
+            if length == 0:
+                delta[i] = np.nan
+            else:
+                delta[i] /= length
+    return pd.DataFrame(delta, index=pd.Index(ids, name="node_id"), columns=genes)
+
+
+def aggregate_gene_scores(
+    scores: pd.DataFrame,
+    genes: Iterable[str] | None = None,
+    weights: Mapping[str, float] | pd.Series | Iterable[float] | None = None,
+    *,
+    mode: Literal["mean", "contribution"] = "mean",
+) -> pd.Series:
+    """
+    Aggregate Dg or ΔDg across genes for each node or branch.
+
+    Omit genes for all features (soft) or pass a subset of feature IDs (hard). Both
+    accept optional nonnegative weights. A mapping or Series is aligned by gene ID and
+    must cover every selected gene. A vector follows the selection order, or the
+    original column order when genes is omitted.
+
+    "mean" divides the weighted sum by the selected weight total. With neither genes nor
+    weights this recovers the original D or ΔD. "contribution" divides by the full
+    number of fitted genes. Pass the full table and select via genes. Contributions sum
+    to the original score for a disjoint unweighted partition or when weights across
+    sets sum to one per gene. No renormalization across modules is applied. Masked rows
+    stay NaN.
+    """
+    coeff = _gene_coefficients(scores.columns, genes, weights, mode)
+    table = scores if genes is None else scores.loc[:, coeff.index]
+    return table @ coeff.to_numpy()
+
+
+def _gene_coefficients(features, genes, weights, mode) -> pd.Series:
+    if len(features) == 0 or not features.is_unique:
+        raise ValueError("scores need unique, nonempty gene columns")
+    if isinstance(genes, str):
+        raise TypeError("supply a collection of feature IDs, not a string")
+    selected = features if genes is None else pd.Index(list(genes))
+    if selected.empty or not selected.is_unique:
+        raise ValueError("select at least one gene without duplicates")
+    missing = selected.difference(features)
+    if len(missing):
+        raise KeyError(f"unknown gene {missing[0]!r}")
+    if weights is None:
+        w = np.ones(len(selected), dtype=np.float64)
+    elif isinstance(weights, (Mapping, pd.Series)):
+        named = pd.Series(weights, dtype=np.float64)
+        if not named.index.is_unique:
+            raise ValueError("weight IDs must be unique")
+        unknown = named.index.difference(features)
+        if len(unknown):
+            raise KeyError(f"unknown weight ID {unknown[0]!r}")
+        missing = selected.difference(named.index)
+        if len(missing):
+            raise ValueError(f"missing weight for {missing[0]!r}")
+        w = named.loc[selected].to_numpy(dtype=np.float64)
+    else:
+        if isinstance(genes, (set, frozenset)):
+            raise ValueError("use named weights for an unordered gene set")
+        w = np.asarray(list(weights), dtype=np.float64)
+        if w.shape != (len(selected),):
+            raise ValueError("expected one weight per selected gene")
+    if not np.isfinite(w).all() or (w < 0).any():
+        raise ValueError("weights must be finite and nonnegative")
+    if mode == "mean":
+        denominator = w.sum()
+        if denominator == 0:
+            raise ValueError("weighted mean requires positive total weight")
+    elif mode == "contribution":
+        denominator = len(features)
+    else:
+        raise ValueError(f"unknown aggregation mode {mode!r}")
+    return pd.Series(w / denominator, index=selected)
 
 
 @dataclass
